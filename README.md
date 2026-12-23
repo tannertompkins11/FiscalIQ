@@ -1,0 +1,33 @@
+# FiscalIQ · Federal oversight prototype
+
+Open **index.html** from the extracted folder. The bundled React dashboard runs offline. All 24 organization-year examples are fabricated. No reported real-world activity, agency figures or individual donor information is included. External footer links open official API documentation.
+
+Select a calendar year, sector and financial measure. Choose an organization to inspect its trend, then open **Influence Explorer**. A solid link represents a stipulated fixture fact. Dashed links are unverified hypotheses. A shared topic or industry does not show that spending changed legislation or produced an award.
+
+## Developer workflow
+
+Python 3.11+ is sufficient for fixture generation and unit tests. Install Node.js 22+ and npm only to rebuild the interface.
+
+```powershell
+py -3 pipeline.py
+py -3 -m unittest -v
+npm ci
+npm run build
+```
+
+The build type-checks src.tsx and bundles demo.json into app.js. Rebuild after fixture changes. The CSS and HTML stay separate. Optional browser checks use Python Playwright with Chromium.
+
+```powershell
+py -3 -m pip install playwright
+py -3 -m playwright install chromium
+py -3 browser_smoke.py
+```
+
+## Data engineering
+
+- pipeline.py generates deterministic integer-dollar fixtures. Each row is an illustrative organization-year aggregate. No source reports were downloaded.
+- connectors.py defines offline adapter contracts with per-source allowlists and revision checks. Projected fields differ from source wire formats. Authentication, transport, source projection, pagination, amendment handling and production loading remain open.
+- sql/schema.sql creates the PostgreSQL analytical model in an empty database. Run sql/queries.sql after loading canonical facts. The frontend currently consumes the fixture file independently. Store public canonical URLs without keys or tokens. Keep test and production databases separate.
+- The organization query sums each measure independently to avoid duplicating filings with many topics. Missing totals remain null. An affiliated PAC can be associated with multiple entities. Deduplicate by PAC transaction ID before computing cross-organization totals.
+
+See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
