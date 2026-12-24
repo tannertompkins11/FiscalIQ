@@ -1,0 +1,131 @@
+"""Strict shapes for projected source records. Unknown or missing fields reject the whole batch."""
+from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha256
+import json
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+Money = Annotated[Decimal, Field(max_digits=18, decimal_places=2, allow_inf_nan=False)]
+CommitteeId = Annotated[str, StringConstraints(pattern=r"^C[0-9]{8}$")]
+
+
+class Projected(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AwardAction(Projected):
+    transaction_id: Text
+    award_id: Text
+    recipient_uei: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{12}$")]
+    awarding_agency: Text
+    action_date: date
+    modification: Text
+    obligation: Money
+
+
+class Citation(Projected):
+    bill_id: Text
+    citation: Text
+    congress_stated: bool
+
+
+class LdaFiling(Projected):
+    filing_uuid: Text
+    registrant_id: Text
+    client_id: Text
+    client_name: Text
+    filing_type: Text
+    filing_year: int
+    quarter: int
+    amendment: bool
+    posted_at: AwareDatetime
+    amount_kind: Literal["in_house_expense", "outside_income", "not_reported"]
+    amount: Money | None
+    issues: list[Text]
+    citations: list[Citation]
+
+
+class FecCommittee(Projected):
+    committee_id: CommitteeId
+    name: Text
+    committee_type: Text
+    designation: str | None
+    organization_type: str | None
+    connected_organization: str | None
+
+
+class FecReport(Projected):
+    report_id: Text
+    committee_id: CommitteeId
+    file_number: int
+    report_type: Text
+    report_year: int
+    coverage_start: date
+    coverage_end: date
+    most_recent: bool
+    contributions_reported: Money
+
+
+class FecDisbursement(Projected):
+    sub_id: Text
+    committee_id: CommitteeId
+    recipient_committee_id: CommitteeId
+    candidate_id: str | None
+    file_number: int
+    transaction_id: Text
+    paid_on: date
+    amount: Money
+    memo: bool
+
+
+class BillCommittee(Projected):
+    system_code: Text
+    name: Text
+    chamber: Text
+
+
+class Bill(Projected):
+    bill_id: Text
+    title: Text
+    introduced: date
+    policy_area: str | None
+    law_number: str | None
+    latest_action_on: date | None
+    latest_action: str | None
+    committees: list[BillCommittee]
+
+
+# type: (source, model, table, key column, order within a batch)
+TYPES = {
+    "award_action": ("USAspending", AwardAction, "award_action", "transaction_id", 0),
+    "lda_filing": ("LDA", LdaFiling, "lda_filing", "filing_uuid", 0),
+    "fec_committee": ("FEC", FecCommittee, "fec_committee", "committee_id", 0),
+    "fec_report": ("FEC", FecReport, "fec_report", "report_id", 1),
+    "fec_disbursement": ("FEC", FecDisbursement, "fec_disbursement", "sub_id", 1),
+    "bill": ("Congress", Bill, "legislation", "bill_id", 0),
+}
+CHILDREN = {
+    "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
+                   "citations": ("lda_bill_citation", lambda v: v.model_dump())},
+    "bill": {"committees": ("legislation_committee", lambda v: v.model_dump())},
+}
+
+
+def revision(record):
+    """Hash of normalized field values, independent of page order and retrieval time."""
+    def norm(value):
+        if isinstance(value, dict):
+            return {k: norm(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [norm(v) for v in value]
+        if isinstance(value, Decimal):
+            return format(value.quantize(Decimal("0.01")), "f")
+        if isinstance(value, datetime):
+            return value.timestamp()
+        if isinstance(value, date):
+            return value.isoformat()
+        return value
+    return sha256(json.dumps(norm(record.model_dump()), sort_keys=True).encode()).hexdigest()

@@ -1,0 +1,116 @@
+"""Bounded, credential-safe access to official JSON APIs, with a provenance entry per response."""
+from datetime import datetime, timezone
+from decimal import Decimal
+from hashlib import sha256
+import json
+import os
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+MAX_BYTES = 8_000_000
+# host: (header, value prefix, environment variable, minimum seconds between requests)
+HOSTS = {
+    "lda.gov": ("Authorization", "Token ", "LDA_API_KEY", 4.1),  # 15 per minute without a key
+    "api.open.fec.gov": ("X-Api-Key", "", "FEC_API_KEY", 0.5),
+    "api.congress.gov": ("X-Api-Key", "", "CONGRESS_API_KEY", 0.8),
+}
+
+
+class SourceError(ValueError):
+    """The source was unavailable or its response broke the expected contract."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise SourceError(reason)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # A redirect could carry the credential header to another host.
+
+
+class HttpTransport:
+    """GET allowlisted hosts. Keys travel in headers, never in URLs, logs or errors."""
+
+    def __init__(self, attempts=4, sleep=time.sleep, clock=time.monotonic, opener=None):
+        self.attempts, self.sleep, self.clock = attempts, sleep, clock
+        self.open = opener or build_opener(_NoRedirect).open
+        self.last = {}
+
+    def __call__(self, url):
+        parts = urlsplit(url)
+        require(parts.scheme == "https" and parts.netloc in HOSTS, "Host is not an allowlisted source")
+        header, prefix, variable, interval = HOSTS[parts.netloc]
+        headers = {"Accept": "application/json", "User-Agent": "FiscalIQ-research"}
+        if key := os.environ.get(variable):
+            headers[header] = prefix + key
+        for attempt in range(1, self.attempts + 1):
+            wait = self.last.get(parts.netloc, -interval) + interval - self.clock()
+            if wait > 0:
+                self.sleep(wait)
+            self.last[parts.netloc] = self.clock()
+            try:
+                with self.open(Request(url, headers=headers), timeout=30) as response:
+                    return response.read(MAX_BYTES + 1)
+            except HTTPError as exc:
+                if exc.code not in (429, 500, 502, 503, 504) or attempt == self.attempts:
+                    raise SourceError(f"{parts.netloc} returned HTTP {exc.code}") from None
+                after = exc.headers.get("Retry-After", "") if exc.headers else ""
+                delay = int(after) if after.isdigit() else 2 ** attempt
+            except (URLError, TimeoutError) as exc:
+                if attempt == self.attempts:
+                    raise SourceError(f"{parts.netloc} unreachable ({type(exc).__name__})") from None
+                delay = 2 ** attempt
+            require(delay <= 120, f"{parts.netloc} asked for a {delay}s pause; try again later")
+            self.sleep(delay)
+
+
+class Capture:
+    """Collects projected records, the pages they came from and counts of what was left out."""
+
+    def __init__(self, source, scope, transport):
+        self.source, self.scope, self.transport = source, scope, transport
+        self.pages, self.records, self.excluded = [], [], {}
+
+    def get(self, base, params=()):
+        params = list(params.items()) if isinstance(params, dict) else list(params)
+        url = base + ("?" + urlencode(params) if params else "")
+        raw = self.transport(url)
+        require(len(raw) <= MAX_BYTES, "Response too large")
+        try:
+            body = json.loads(raw, parse_float=Decimal)
+        except ValueError:
+            raise SourceError("Response is not JSON") from None
+        require(isinstance(body, dict), "Expected a response object")
+        self.pages.append(dict(public_url=url, retrieved_at=datetime.now(timezone.utc).isoformat(),
+                               payload_sha256=sha256(raw).hexdigest()))
+        return body, len(self.pages) - 1
+
+    def add(self, kind, native_id, page, fields):
+        self.records.append(dict(type=kind, native_id=native_id, page=page, fields=fields))
+
+    def skip(self, reason):
+        self.excluded[reason] = self.excluded.get(reason, 0) + 1
+
+    def result(self):
+        return dict(status="unreviewed", source=self.source, scope=self.scope, pages=self.pages,
+                    records=self.records, excluded=self.excluded)
+
+
+def money(value):
+    """Exact cents as text. Floats and exponents never reach the database."""
+    require(value is not None and not isinstance(value, (bool, float)), "Invalid amount")
+    try:
+        amount = Decimal(value)
+    except ArithmeticError:
+        raise SourceError("Invalid amount") from None
+    require(amount.is_finite() and abs(amount) < 10 ** 16 and amount == round(amount, 2), "Invalid amount")
+    return format(amount, ".2f")
+
+
+def text(value, reason="Missing required value"):
+    require(isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip(), reason)
+    return " ".join(str(value).split())
