@@ -26,8 +26,10 @@ py -3 browser_smoke.py
 ## Data engineering
 
 - pipeline.py generates deterministic integer-dollar fixtures. Each row is an illustrative organization-year aggregate. No source reports were downloaded.
-- connectors.py defines offline adapter contracts with per-source allowlists and revision checks. Projected fields differ from source wire formats. Authentication, transport, source projection, pagination, amendment handling and production loading remain open.
+- connectors.py defines offline adapter contracts with per-source allowlists and revision checks. Projected fields differ from source wire formats. See the [USAspending pilot](docs/SPENDING.md) for the first bounded transport, projection and review workflow. Other sources, amendment resolution and production imports remain open.
 - sql/schema.sql creates the PostgreSQL analytical model in an empty database. Run sql/queries.sql after loading canonical facts. The frontend currently consumes the fixture file independently. Store public canonical URLs without keys or tokens. Keep test and production databases separate.
 - The organization query sums each measure independently to avoid duplicating filings with many topics. Missing totals remain null. An affiliated PAC can be associated with multiple entities. Deduplicate by PAC transaction ID before computing cross-organization totals.
 
 See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
+
+See [USAspending pilot](docs/SPENDING.md) and the [publication gate](docs/PUBLICATION_GATE.md). Keep all real-data staging files outside this repository.

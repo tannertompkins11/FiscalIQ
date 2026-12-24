@@ -2,3 +2,7 @@ __pycache__/
 *.sqlite3*
 .env*
 node_modules/
+private_evidence/
+raw_data/
+*.review.json
+*.staging.json
