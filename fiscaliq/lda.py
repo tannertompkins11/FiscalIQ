@@ -14,7 +14,8 @@ BILL = re.compile(r"""(?<![\w.&-])(?P<cite>
     (?P<hr>H\.?\s?R\.?)\s?(?P<n1>\d{1,5}) |
     (?P<res>[HS])\.?\s?(?P<form>J\.?\s?|Con\.?\s?)?Res\.?\s?(?P<n2>\d{1,4}) |
     (?P<s>S\.\s?|S)(?P<n3>\d{1,5})
-    )(?![\d.,]*\d)(?P<cong>[\s,(]*(?P<congress>1\d\d)(?:th|st|nd|rd)\b)?""", re.X | re.I)
+    )(?!\w|[.,]+\d)
+    (?P<cong>[\s,(]+(?P<congress>1\d\d)(?:th|st|nd|rd)\b(?=\s+Congress\b|\s*\)))?""", re.X | re.I)
 CONGRESS = re.compile(r"\b(1\d\d)(?:th|st|nd|rd)\b(?=\s+Cong|\s*\))", re.I)
 
 

@@ -115,6 +115,12 @@ class LdaTests(TestCase):
         with self.assertRaises(SourceError):
             lda.capture("sim", 2024, server(dict(count=2, next="n", results=[filing()]), dict(count=3, next=None, results=[])))
 
+    def test_citation_boundaries(self):
+        self.assertEqual(lda.citations("S. 22B and HR 77A", 2024), [])
+        cite, = lda.citations("HR 77, 117th Street", 2024)
+        self.assertFalse(cite["congress_stated"])
+        self.assertEqual(cite["bill_id"], "118-hr-77")
+
     def test_citations(self):
         def ids(text, year=2024):
             return [(c["bill_id"], c["congress_stated"]) for c in lda.citations(text, year)]
@@ -153,6 +159,10 @@ class FecTests(TestCase):
 
     def page(self, *rows, last=None):
         return dict(results=list(rows), pagination=dict(last_indexes=last))
+
+    def test_missing_report_amount_is_not_zero(self):
+        with self.assertRaises(SourceError):
+            self.capture([report(fed_candidate_committee_contributions_period=None)], self.page())
 
     def test_keyset_paging(self):
         cursor = dict(last_index="100", last_disbursement_date="2024-02-03")
