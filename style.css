@@ -73,3 +73,45 @@ aside{margin:12px 0}
 .chain span{border-bottom:2px solid #157872;color:#42616b;font-size:12px;padding:0 8px 4px}
 .chain .guess{border-bottom:2px dashed #8a6119;color:#805409}
 @media(max-width:820px){.chain{flex-direction:column}.chain b{width:100%}.chain span,.chain .guess{border-bottom:0;border-left:2px solid #157872;padding:8px;margin-left:50%;align-self:flex-start}.chain .guess{border-left:2px dashed #8a6119}}
+
+.problem{color:#7a2718;background:#fdeeea;border:1px solid #f0cfc6;padding:10px 14px;border-radius:8px}
+.records{margin-bottom:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-top:1px solid #e4ebf0}
+th{color:#536979;font-weight:600;border:0}
+td:nth-last-child(2),.pair b{font-variant-numeric:tabular-nums}
+td span{color:#536979}
+.pair{gap:14px}
+.pair span:last-child,.pair b{text-align:right}
+.quarters{width:100%;display:block;margin:14px 0}
+.quarters text{font-size:11px;fill:#536979}
+.quarters .bar{fill:#9fb4c8}
+.quarters .now .bar{fill:#098679}
+.quarters g:hover .bar{fill:#076962}
+.quarters line{stroke:#b9c7d1}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:13px;color:#536979;margin-bottom:14px}
+.legend i{display:inline-block;width:26px;margin:0 8px 4px 0;border-top:2px solid #547ba0}
+.legend .documented{border-color:#098679}
+.legend .inferred{border-top:2px dashed #8a6119}
+.graph{display:block;font-size:13px}
+.graph [role=button]{cursor:pointer;outline:none}
+.node rect{fill:#f3f7fa;stroke:#c3d0d9}
+.node text{fill:#152f41;font-weight:600}
+.node .type{font-size:11px;font-weight:400;fill:#536979}
+.node.start rect{fill:#e9f6f3;stroke:#098679}
+.node.open rect{stroke:#098679}
+.node:hover rect,.node:focus-visible rect{stroke:#df8420;stroke-width:2}
+.edge path{fill:none;stroke:#098679;stroke-width:1.75}
+.edge.reviewed path{stroke:#547ba0}
+.edge.inferred path{stroke:#8a6119;stroke-dasharray:6 4}
+.edge .hit{stroke:transparent!important;stroke-width:14;stroke-dasharray:none!important}
+.edge text{font-size:11px;fill:#3c5464;text-anchor:middle;paint-order:stroke;stroke:white;stroke-width:4px}
+.edge:hover path,.edge:focus-visible path,.edge.picked path{stroke-width:3.5}
+.proof{margin:18px 0;padding:18px;background:#f3f7fa;border-radius:9px}
+.proof small{font-size:12px;font-weight:600;color:#126d69}
+details{margin-top:18px}
+summary{cursor:pointer;color:#076863;font-size:14px}
+.link{color:#076863;text-decoration:underline}
+.date,.pair b{white-space:nowrap}
+.explorer{margin-bottom:16px}

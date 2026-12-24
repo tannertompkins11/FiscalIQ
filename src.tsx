@@ -1,6 +1,7 @@
 import {useState} from "react"
 import {createRoot} from "react-dom/client"
 import data from "./demo.json"
+import {Live,type Meta} from "./live"
 
 const metrics = [
   ["obligations","Contract obligations","Transaction obligations, net"],
@@ -85,4 +86,15 @@ function App(){
       <p>Planned data sources · {sources.map(([title,url])=><a key={url} href={url}>{title}</a>)}</p></footer>
     </main></>
 }
-createRoot(document.getElementById("root")!).render(<App/>)
+// Opened as a file, or hosted without the API, this stays the labeled offline fixture. Once the API
+// answers, only API data is shown; later failures appear as errors and never fall back to the fixture.
+const root=createRoot(document.getElementById("root")!)
+async function start(){
+  if(location.protocol.startsWith("http"))try{
+    const r=await fetch("/api/meta")
+    if(r.ok&&r.headers.get("content-type")?.includes("json"))return root.render(<Live meta={await r.json() as Meta}/>)
+    if(r.status>=500)return root.render(<main><p role="alert" className="problem">The FiscalIQ API is unavailable. No data is shown.</p></main>)
+  }catch{/* No API here. */}
+  root.render(<App/>)
+}
+void start()

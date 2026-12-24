@@ -1,0 +1,119 @@
+import {useEffect,useState} from "react"
+import {Explorer} from "./explorer"
+
+export type Meta = {dataset:"synthetic"|"production",notice:string,years:number[],
+  sources:{source:string,runs:number,last_success:string,records:number}[],
+  quality:{id:string,label:string,records:number,effect:string}[]}
+type Key = "obligations"|"lobbying"|"contributions"
+type Totals = Record<Key,string|null>
+type Org = Totals & {org_id:string,name:string,sector:string,outside_income:string|null}
+type Quarter = Totals & {quarter_start:string}
+type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
+
+const metrics:[Key,string,string][] = [
+  ["obligations","Contract obligations","Signed contract actions, net"],
+  ["lobbying","Lobbying expenses","In-house expenses, latest amendment"],
+  ["contributions","Affiliated PAC giving","PAC-to-committee, memo entries removed"]
+]
+const sectors = ["Defense","Healthcare","Technology","Energy"]
+const format = (n:string|number|null,compact=false) => n===null?"No data":new Intl.NumberFormat("en-US",
+  {style:"currency",currency:"USD",...(compact?{notation:"compact",maximumFractionDigits:2}:{})} as Intl.NumberFormatOptions).format(+n)
+export const usd = (n:string|number|null) => format(n)
+export const short = (n:string|number|null) => format(n,true)
+
+/** Loads one API path. A failure is shown to the reader and never replaced with demo data. */
+export function useApi<T>(path:string|null){
+  const [state,set]=useState<{path:string|null,data?:T,error?:string}>({path:null})
+  useEffect(()=>{
+    if(!path)return
+    const stop=new AbortController()
+    fetch(path,{signal:stop.signal}).then(async r=>{
+      if(!r.ok)throw Error(`Request failed (${r.status})`)
+      set({path,data:await r.json()})
+    }).catch(e=>{if(!stop.signal.aborted)set({path,error:String(e.message)})})
+    return ()=>stop.abort()
+  },[path])
+  return state.path===path?state:{path}
+}
+export const Link = ({url}:{url:string}) => url.startsWith("https://example.invalid/")
+  ?<span title={url}>Simulated source</span>:<a href={url} target="_blank" rel="noreferrer">Source</a>
+
+function Trend({rows,metric,year}:{rows:Quarter[],metric:Key,year:number}){
+  const values=rows.map(r=>r[metric]===null?0:+r[metric]!)
+  const top=Math.max(0,...values),bottom=Math.min(0,...values),span=top-bottom||1
+  const y=(v:number)=>8+(top-v)/span*124
+  return <svg className="quarters" viewBox="0 -8 372 176" role="img" aria-label="Quarterly amounts. Exact values are in the records table.">
+    <text x="0" y="2" className="tick">{short(top)}</text>
+    {rows.map((r,i)=>{
+      const v=values[i],q=i%4+1,label=`${r.quarter_start.slice(0,4)} Q${q}: ${usd(r[metric])}`
+      return <g key={r.quarter_start} className={r.quarter_start.startsWith(String(year))?"now":""}>
+        <rect x={i*31} y="0" width="31" height="150" fill="transparent"><title>{label}</title></rect>
+        <rect className="bar" x={i*31+5} width="21" rx="3" y={Math.min(y(v),y(0))} height={Math.abs(y(v)-y(0))}><title>{label}</title></rect>
+        {q===1&&<text x={i*31+5} y="164">{r.quarter_start.slice(0,4)}</text>}
+      </g>})}
+    <line x1="0" x2="372" y1={y(0)} y2={y(0)}/>
+    {bottom<0&&<text x="0" y="146" className="tick">{short(bottom)}</text>}
+  </svg>
+}
+
+export function Live({meta}:{meta:Meta}){
+  const [year,Y]=useState(2025),[sector,S]=useState(""),[metric,M]=useState<Key>("obligations")
+  const [focus,F]=useState(""),[explore,E]=useState(false)
+  const scope=sector&&`&sector=${sector}`
+  const orgs=useApi<Org[]>(`/api/organizations?year=${year}${scope}`)
+  const totals=useApi<Totals>(`/api/totals?year=${year}${scope}`)
+  const before=useApi<Totals>(year>2023?`/api/totals?year=${year-1}${scope}`:null)
+  const list=[...orgs.data??[]].sort((a,b)=>+(b[metric]??-Infinity)-+(a[metric]??-Infinity))
+  const org=list.find(o=>o.org_id===focus)??list[0]
+  const quarters=useApi<Quarter[]>(org&&!explore?`/api/organizations/${org.org_id}/quarters`:null)
+  const records=useApi<Rec[]>(org&&!explore?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
+  const label=metrics.find(m=>m[0]===metric)![1]
+  const max=Math.max(1,...list.map(o=>+(o[metric]??0)))
+  const error=orgs.error??totals.error??before.error??quarters.error??records.error
+  return <>
+    <header><div><strong><i>▥</i> Fiscal<span>IQ</span></strong><nav>
+      {["Overview","Influence Explorer"].map((s,i)=><button key={s} aria-pressed={explore===!!i} onClick={()=>E(!!i)}>{s}</button>)}
+    </nav><small>US FEDERAL &nbsp; / &nbsp; USD</small></div></header>
+    <main>
+      {meta.dataset==="synthetic"
+        ?<aside><b>FICTIONAL DATABASE</b> Every name, record and amount is simulated. Served by the FiscalIQ API.</aside>
+        :<aside><b>PUBLIC RECORDS</b> Only human-approved entities are included. Coverage is partial. See the exclusions below.</aside>}
+      <section className="heading"><div><small>FEDERAL OVERSIGHT &nbsp; / &nbsp; CY {year}</small><h1>{explore?"Influence Explorer":"Funding overview"}</h1></div>
+      <div className="filters"><label>Sector<select value={sector} onChange={e=>S(e.target.value)}><option value="">All sectors</option>{sectors.map(v=><option key={v}>{v}</option>)}</select></label>
+      <label>Calendar year<select value={year} onChange={e=>Y(+e.target.value)}>{meta.years.map(v=><option key={v}>{v}</option>)}</select></label></div></section>
+      {error&&<p role="alert" className="problem">Some data could not be loaded. {error}</p>}
+      {orgs.data&&!list.length&&<article>No approved organizations match this selection.</article>}
+      {org&&explore&&<Explorer orgs={list} org={org.org_id} year={year} onOrg={F}/>}
+      {org&&!explore&&<><section className="metrics">
+        {metrics.map(([k,name,sub])=>{
+          const n=totals.data?.[k],p=before.data?.[k]
+          return <button key={k} aria-pressed={metric===k} onClick={()=>M(k)}>
+            {name}<div><strong title={n===undefined?"":usd(n)}>{n===undefined?"…":short(n)}</strong>
+            {n&&p&&+p>0&&<em>{+n>=+p?"+":""}{((+n/+p-1)*100).toFixed(1)}% YoY</em>}</div><small>{sub}</small></button>})}
+      </section>
+      <section className="panels">
+        <article><small>RANKING &nbsp; / &nbsp; {list.length} ORGANIZATIONS</small><h2>{label}</h2>
+          {list.map((o,i)=><button key={o.org_id} className="rank" aria-pressed={org===o} onClick={()=>F(o.org_id)}>
+            <small>{i+1}</small><b>{o.name}</b><div><div style={{width:Math.max(0,+(o[metric]??0))/max*100+"%"}}/></div><b title={usd(o[metric])}>{short(o[metric])}</b>
+          </button>)}
+        </article>
+        <article><small>ORGANIZATION &nbsp; / &nbsp; {org.sector.toUpperCase()}</small><h2>{org.name}</h2>
+          <p>{label} by quarter · 2023–25</p>
+          {quarters.data&&<Trend rows={quarters.data} metric={metric} year={year}/>}
+          {metric==="lobbying"&&org.outside_income&&<p>Outside firms separately reported {usd(org.outside_income)} in income from this client. In-house totals can already include those payments, so the two are never added.</p>}
+          <button className="cta" onClick={()=>{F(org.org_id);E(true)}}>Explore connections →</button>
+        </article>
+      </section>
+      <article className="records"><small>SOURCE RECORDS</small><h2>{org.name} · {label} · {year}</h2>
+        {records.data&&(records.data.length?<div className="scroll"><table><thead><tr><th>Date</th><th>Record</th><th>Detail</th><th>Amount</th><th>Evidence</th></tr></thead>
+          <tbody>{records.data.map(r=><tr key={r.id}><td className="date">{r.on_date}</td><td>{r.id}</td><td>{r.detail}</td><td>{usd(r.amount)}</td><td><Link url={r.public_url}/></td></tr>)}</tbody></table>
+          {records.data[0].total_records>records.data.length&&<p>Showing {records.data.length} of {records.data[0].total_records} records.</p>}</div>
+          :<p>No records for this measure and year.</p>)}
+      </article></>}
+      <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>
+        <div className="evidence"><section><h3>Sources</h3>{meta.sources.map(s=><div className="pair" key={s.source}><span>{s.source}</span><span>{s.records} records · {s.last_success.slice(0,10)}</span></div>)}</section>
+        <section><h3>Open conditions</h3>{meta.quality.filter(q=>q.records>0).map(q=><div className="pair" key={q.id}><span>{q.label}</span><b>{q.records} {q.effect}</b></div>)}</section></div>
+      </article>
+      <footer>{meta.notice} Obligations are commitments, not payments.</footer>
+    </main></>
+}

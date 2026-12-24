@@ -4,9 +4,13 @@ Open **index.html** from the extracted folder. The bundled React dashboard runs 
 
 Select a calendar year, sector and financial measure. Choose an organization to inspect its trend, then open **Influence Explorer**. A solid link represents a stipulated fixture fact. Dashed links are unverified hypotheses. A shared topic or industry does not show that spending changed legislation or produced an award.
 
+## Database and API
+
+With PostgreSQL, the same interface runs on a FastAPI backend. It adds source records, revision history and a clickable graph in which every line opens the records behind it. The demo database is fictional and is loaded through the real connectors. See [backend guide](docs/BACKEND.md) for setup, decisions and limits.
+
 ## Developer workflow
 
-Python 3.11+ is sufficient for fixture generation and unit tests. Install Node.js 22+ and npm only to rebuild the interface.
+Python 3.11+ is sufficient for fixture generation. The full test suite also needs requirements-dev.txt and PostgreSQL. Install Node.js 22+ and npm only to rebuild the interface.
 
 ```powershell
 py -3 pipeline.py
@@ -26,8 +30,8 @@ py -3 browser_smoke.py
 ## Data engineering
 
 - pipeline.py generates deterministic integer-dollar fixtures. Each row is an illustrative organization-year aggregate. No source reports were downloaded.
-- connectors.py defines offline adapter contracts with per-source allowlists and revision checks. Projected fields differ from source wire formats. See the [USAspending pilot](docs/SPENDING.md) for the first bounded transport, projection and review workflow. Other sources, amendment resolution and production imports remain open.
-- sql/schema.sql creates the PostgreSQL analytical model in an empty database. Run sql/queries.sql after loading canonical facts. The frontend currently consumes the fixture file independently. Store public canonical URLs without keys or tokens. Keep test and production databases separate.
+- connectors.py defines offline adapter contracts with per-source allowlists and revision checks. Projected fields differ from source wire formats. See the [USAspending pilot](docs/SPENDING.md) for the first bounded transport, projection and review workflow. The `fiscaliq` package adds LDA, FEC and Congress.gov connectors, amendment handling and database loading.
+- sql/schema.sql is the first migration and sql/migrations holds the rest. Apply them with `python -m fiscaliq migrate`. sql/queries.sql works on the result. Store public canonical URLs without keys or tokens. Keep test and production databases separate.
 - The organization query sums each measure independently to avoid duplicating filings with many topics. Missing totals remain null. An affiliated PAC can be associated with multiple entities. Deduplicate by PAC transaction ID before computing cross-organization totals.
 
 See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
