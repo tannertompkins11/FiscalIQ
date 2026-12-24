@@ -51,6 +51,7 @@ class LdaFiling(Projected):
 class FecCommittee(Projected):
     committee_id: CommitteeId
     name: Text
+    cycle: int
     committee_type: Text
     designation: str | None
     organization_type: str | None
@@ -107,6 +108,8 @@ TYPES = {
     "fec_disbursement": ("FEC", FecDisbursement, "fec_disbursement", "sub_id", 1),
     "bill": ("Congress", Bill, "legislation", "bill_id", 0),
 }
+# Where the source publishes one profile per period, the later period wins whatever order it arrives in.
+SOURCE_ORDER = {"fec_committee": "cycle"}
 CHILDREN = {
     "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
                    "citations": ("lda_bill_citation", lambda v: v.model_dump())},

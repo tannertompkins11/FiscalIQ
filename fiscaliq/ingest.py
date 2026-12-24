@@ -7,7 +7,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import db
-from .records import CHILDREN, TYPES, revision
+from .records import CHILDREN, SOURCE_ORDER, TYPES, revision
 from .transport import require
 
 COUNTS = {"inserted": 0, "revised": 0, "unchanged": 0, "stale": 0}
@@ -79,25 +79,30 @@ def load(capture, dsn=None):
 def _apply(conn, run, item):
     kind, native = item["type"], item["native_id"]
     _, _, table, key, _ = TYPES[kind]
-    current = conn.execute(sql.SQL("""SELECT p.id, p.revision, p.last_seen_at FROM {} t
+    current = conn.execute(sql.SQL("""SELECT p.id, p.projection, p.last_seen_at FROM {} t
         JOIN provenance p ON p.id = t.evidence WHERE t.{} = %s FOR UPDATE OF t""").format(
         sql.Identifier(table), sql.Identifier(key)), (native,)).fetchone()
     # A revision may return after being superseded, so its provenance row can already exist.
-    observed = conn.execute("""INSERT INTO provenance(source, record_type, native_id, revision, public_url,
+    row = conn.execute("""INSERT INTO provenance(source, record_type, native_id, revision, public_url,
           retrieved_at, last_seen_at, payload_sha256, run_id, projection)
         VALUES (%(source)s, %(type)s, %(native)s, %(revision)s, %(url)s, %(when)s, %(when)s, %(sha)s, %(run)s, %(projection)s)
         ON CONFLICT (source, record_type, native_id, revision)
         DO UPDATE SET last_seen_at = greatest(provenance.last_seen_at, excluded.last_seen_at)
-        RETURNING id""", dict(source=item["source"], type=kind, native=native, revision=item["revision"],
+        RETURNING id, (xmax = 0) AS created""", dict(source=item["source"], type=kind, native=native, revision=item["revision"],
                               url=item["page"]["public_url"], when=item["when"],
                               sha=item["page"]["payload_sha256"], run=run,
-                              projection=Jsonb(item["record"].model_dump(mode="json")))).fetchone()["id"]
+                              projection=Jsonb(item["record"].model_dump(mode="json")))).fetchone()
+    observed = row["id"]
     if current and current["id"] == observed:
         return "unchanged"
+    field = SOURCE_ORDER.get(kind)
+    ahead = getattr(item["record"], field) - current["projection"][field] if field and current else 0
+    if ahead < 0 and not row["created"]:
+        return "unchanged"  # Seen before, and still describes an earlier period.
     if current is None:
         outcome = "inserted"
-    elif item["when"] <= current["last_seen_at"]:
-        outcome = "stale"  # An older capture loaded late is kept as history but not accepted.
+    elif ahead < 0 or ahead == 0 and item["when"] <= current["last_seen_at"]:
+        outcome = "stale"  # Older information loaded late is kept as history but not accepted.
     else:
         outcome = "revised"
     conn.execute("INSERT INTO revision_event(run_id, previous, observed, outcome) VALUES (%s, %s, %s, %s)",

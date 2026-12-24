@@ -44,7 +44,7 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 
 **A database is synthetic or production for life.** The kind is set at creation. A trigger accepts only `example.invalid` URLs in a synthetic database and only official hosts in a production one.
 
-**Loading is all or nothing.** Each capture is one transaction, serialized per source. Every observed revision stays in `provenance` with its projection and payload hash. `revision_event` records what was accepted. An older capture loaded late is kept as history but does not replace newer data. Failed runs leave a run record and nothing else.
+**Loading is all or nothing.** Each capture is one transaction, serialized per source. Every observed revision stays in `provenance` with its projection and payload hash. `revision_event` records what was accepted. An older capture loaded late is kept as history but does not replace newer data. FEC publishes one committee profile per two-year cycle, so the later cycle wins in any load order. Failed runs leave a run record and nothing else.
 
 **Reviews are an append-only log.** Database constraints block two owners for one recipient or lobbying client at the same time. A PAC may be connected to several organizations, and cross-organization totals count it once. Name proposals carry a similarity score, which is not a probability.
 
@@ -63,9 +63,24 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 
 ## Limits
 
-- The LDA, FEC and Congress.gov connectors have run only against fictional payloads. FEC and Congress.gov field names were checked against published source code and documentation. LDA field names have not been confirmed against an official reference or a live response.
+- Live checks so far are small. See the results below. No live record is approved, published or stored in this repository.
+- Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
 - Records deleted at the source are not detected. A capture proves what was seen, not what is missing.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
 - USAspending capture still covers one agency day at a time. Program funding has no source yet, so no path links a bill to an award.
 - The API has no authentication and binds to this machine only.
+
+## Live check, 24 December 2026
+
+Run privately against all four sources. Every entity stayed unmapped, so every production total stayed empty.
+
+| Source | Result |
+|---|---|
+| LDA | 19 reports for one client name loaded; 3 registrations excluded. The citation parser found 58 citations in 470 filing descriptions, none with the Congress stated. A separate pattern search found no missed or extra House or Senate bill numbers. |
+| LDA terminations | 11 of 11 sampled termination reports had no other original for that quarter, so the ambiguity rule did not exclude them. The sample is too small to generalize. |
+| FEC | One PAC, 2023-2025: 582 contributions in 36 reports. All 36 match the total stated on the report exactly. No superseded report or memo entry appeared, so those paths are tested only with fictional data. |
+| Congress.gov | 5 bills loaded, with enacted and unenacted bills told apart correctly. |
+| USAspending | 2 candidates from the existing one-day capture. |
+
+Loading the same files again changed nothing. The first FEC run exposed committee profiles switching between cycles, which is now fixed and covered by a test.

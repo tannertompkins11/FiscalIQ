@@ -129,7 +129,7 @@ class LdaTests(TestCase):
 
 
 def committee(key="C99900001", **changes):
-    return dict(dict(committee_id=key, name="SIM PAC", committee_type="Q", designation="B", organization_type="C",
+    return dict(dict(committee_id=key, name="SIM PAC", cycle=2024, cycles=[2022, 2024], committee_type="Q", designation="B", organization_type="C",
                      affiliated_committee_name="SIM"), **changes)
 
 

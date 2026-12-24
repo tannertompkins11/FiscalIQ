@@ -125,7 +125,7 @@ CREATE INDEX ON lda_bill_citation(bill_id);
 
 CREATE TABLE fec_committee (
  committee_id text PRIMARY KEY CHECK (committee_id ~ '^C[0-9]{8}$'), name text NOT NULL,
- committee_type text NOT NULL, designation text, organization_type text, connected_organization text,
+ cycle integer NOT NULL, committee_type text NOT NULL, designation text, organization_type text, connected_organization text,
  evidence bigint NOT NULL REFERENCES provenance
 );
 CREATE TABLE fec_report (

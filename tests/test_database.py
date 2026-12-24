@@ -55,6 +55,21 @@ class LoadTests(DatabaseCase):
         self.assertEqual(self.one("SELECT string_agg(outcome, ',' ORDER BY id) FROM revision_event"),
                          "inserted,revised,stale,revised")
 
+    def test_later_cycle_profile_wins_in_any_load_order(self):
+        def profile(cycle, name, when):
+            capture = actions(when=when)
+            capture.update(source="FEC", records=[dict(type="fec_committee", native_id="C99900001", page=0, fields=dict(
+                committee_id="C99900001", name=name, cycle=cycle, committee_type="H", designation=None,
+                organization_type=None, connected_organization=None))])
+            return self.load(capture)
+        self.assertEqual(profile(2026, "NEW", "2025-01-01T00:00:00+00:00"), {"inserted": 1})
+        self.assertEqual(profile(2024, "OLD", "2025-01-02T00:00:00+00:00"), {"stale": 1})
+        self.assertEqual(profile(2024, "OLD", "2025-01-03T00:00:00+00:00"), {"unchanged": 1})
+        self.assertEqual(profile(2026, "NEW", "2025-01-01T12:00:00+00:00"), {"unchanged": 1})
+        self.assertEqual(profile(2026, "RENAMED", "2025-01-04T00:00:00+00:00"), {"revised": 1})
+        self.assertEqual(self.one("SELECT name FROM source_entity"), "RENAMED")
+        self.assertEqual(self.one("SELECT count(*) FROM revision_event"), 3)
+
     def test_failed_batch_leaves_only_a_failed_run(self):
         for bad in (actions(("a", "1"), ("a", "2")), actions(("a", "1"), extra="x"), actions(("a", "NaN")),
                     actions(("a", "1.001")), actions(("a", "1"), recipient_uei="bad")):

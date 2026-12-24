@@ -110,12 +110,12 @@ def _lda(url):
 
 def _pac(n):
     name = ORGS[n - 1][0] if n <= len(ORGS) else STRAY
-    return dict(committee_id=pac(n), name=f"{name} PAC".upper(), committee_type="Q", designation="B",
+    return dict(committee_id=pac(n), name=f"{name} PAC".upper(), cycles=[2024, 2026], committee_type="Q", designation="B",
                 organization_type="C", affiliated_committee_name=name.upper(), treasurer_name="DISCARDED")
 
 
-def _recipient(n):
-    return dict(committee_id=f"C998000{n:02}", name=f"DEMO COMMITTEE {n:02}", committee_type="H", designation="P",
+def _recipient(n, cycle):
+    return dict(committee_id=f"C998000{n:02}", name=f"DEMO COMMITTEE {n:02}", cycle=cycle, committee_type="H", designation="P",
                 organization_type=None, affiliated_committee_name=None)
 
 
@@ -137,8 +137,8 @@ def _fec_rows(n, cycle):
                                     coverage_end_date=f"{year}-{'06-30' if half == 1 else '12-31'}T00:00:00",
                                     most_recent=current, fed_candidate_committee_contributions_period=value + stray))
                 base = dict(committee_id=pac(n), line_number="23", file_number=file_number, entity_type="CCM",
-                            recipient_committee_id=_recipient((n + half) % 4 + 1)["committee_id"],
-                            recipient_committee=_recipient((n + half) % 4 + 1), candidate_id=None,
+                            recipient_committee_id=_recipient((n + half) % 4 + 1, cycle)["committee_id"],
+                            recipient_committee=_recipient((n + half) % 4 + 1, cycle), candidate_id=None,
                             recipient_name="DISCARDED", disbursement_date=f"{year}-0{half * 4}-12")
                 rows.append(dict(base, sub_id=f"{file_number}1", transaction_id=f"SB23.{year}{half}",
                                  disbursement_amount=value, memo_code=None))

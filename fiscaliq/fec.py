@@ -11,8 +11,10 @@ LAST_DAY = "2025-12-31"
 COMMITTEE = re.compile(r"C[0-9]{8}")
 
 
-def _committee(row):
-    return dict(committee_id=text(row["committee_id"]), name=text(row["name"]),
+def _committee(row, cycle):
+    """Profiles change between two-year cycles, so each one says which cycle it describes."""
+    require(type(cycle) is int, "Committee profile has no cycle")
+    return dict(committee_id=text(row["committee_id"]), name=text(row["name"]), cycle=cycle,
                 committee_type=text(row["committee_type"]), designation=row.get("designation"),
                 organization_type=row.get("organization_type"),
                 connected_organization=row.get("affiliated_committee_name"))
@@ -26,7 +28,7 @@ def capture(committee_id, cycle, transport):
 
     body, page = out.get(f"{BASE}committee/{committee_id}/")
     require(len(body["results"]) == 1, "Committee not found")
-    profile = _committee(body["results"][0])
+    profile = _committee(body["results"][0], max(body["results"][0]["cycles"]))
     require(profile["committee_id"] == committee_id, "Unexpected committee")
     out.add("fec_committee", committee_id, page, profile)
 
@@ -88,7 +90,7 @@ def capture(committee_id, cycle, transport):
                     amount=money(row["disbursement_amount"]), memo=row["memo_code"] == "X"))
                 if other := row.get("recipient_committee"):
                     if other.get("name") and other.get("committee_id") == recipient:
-                        recipients.setdefault(recipient, (page, _committee(other)))
+                        recipients.setdefault(recipient, (page, _committee(other, other["cycle"])))
         if len(rows) < PER_PAGE:
             break
         cursor = {k: v for k, v in (body["pagination"]["last_indexes"] or {}).items() if v is not None}
