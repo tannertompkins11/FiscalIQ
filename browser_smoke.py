@@ -1,7 +1,8 @@
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
-    browser=p.chromium.launch()
+    browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
     page=browser.new_page(viewport={"width":1440,"height":1020})
     page.goto(Path("index.html").resolve().as_uri())
     page.wait_for_selector(".rank")

@@ -1,0 +1,140 @@
+"""Transactional loading of captures. A batch is applied whole or not at all."""
+from datetime import datetime
+from hashlib import sha256
+import json
+
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+from . import db
+from .records import CHILDREN, SOURCE_ORDER, TYPES, revision
+from .transport import require
+
+COUNTS = {"inserted": 0, "revised": 0, "unchanged": 0, "stale": 0}
+
+
+def from_usaspending(sample):
+    """Adapt a candidate file written by usaspending.py. Mapping reviews live in the database."""
+    require(sample["status"] == "unreviewed", "Expected a candidate capture")
+    records = []
+    for item in sample["candidates"]:
+        agency = sample["pages"][item["search_page"]]["request"]["filters"]["agencies"][0]["name"]
+        records.append(dict(type="award_action", native_id=item["source_id"], page=item["history_page"],
+                            fields=dict(transaction_id=item["source_id"], award_id=item["award_id"],
+                                        recipient_uei=item["recipient_uei"], awarding_agency=agency,
+                                        action_date=item["date"], modification=item["modification"],
+                                        obligation=item["obligation"])))
+    return dict(status="unreviewed", source="USAspending", scope=dict(day=sample["day"]),
+                pages=sample["pages"], records=records, excluded={})
+
+
+def _validate(capture):
+    """Parse every record before touching the database."""
+    require(capture["status"] == "unreviewed", "Expected an unreviewed capture")
+    batch = {}
+    for item in capture["records"]:
+        source, model, _, key, _ = TYPES[item["type"]]
+        require(source == capture["source"], "Record type does not belong to this source")
+        record = model.model_validate(item["fields"])
+        require(getattr(record, key) == item["native_id"], "Record key mismatch")
+        require(type(item["page"]) is int and 0 <= item["page"] < len(capture["pages"]), "Missing page")
+        page = capture["pages"][item["page"]]
+        when = datetime.fromisoformat(page["retrieved_at"])
+        require(when.tzinfo is not None, "Retrieval time needs a zone")
+        identity, digest = (item["type"], item["native_id"]), revision(record)
+        if identity in batch:
+            require(batch[identity]["revision"] == digest, "Conflicting revisions in one batch")
+            continue
+        batch[identity] = dict(type=item["type"], source=source, native_id=item["native_id"],
+                               record=record, revision=digest, page=page, when=when)
+    return sorted(batch.values(), key=lambda b: TYPES[b["type"]][4])
+
+
+def load(capture, dsn=None):
+    """Load one capture and return run counts. Failures roll back and leave a failed run record."""
+    digest = sha256(json.dumps(capture, sort_keys=True, default=str).encode()).hexdigest()
+    with db.connect(dsn) as conn:
+        run = conn.execute("INSERT INTO ingest_run(source, scope, capture_sha256) VALUES (%s, %s, %s) RETURNING id",
+                           (capture["source"], Jsonb(capture["scope"]), digest)).fetchone()["id"]
+    try:
+        batch = _validate(capture)
+        with db.connect(dsn) as conn:
+            # Loads of one source are serialized, so two runs cannot both see "no current revision".
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("fiscaliq.ingest." + capture["source"],))
+            counts = dict(COUNTS)
+            for item in batch:
+                counts[_apply(conn, run, item)] += 1
+            conn.execute("""UPDATE ingest_run SET status='succeeded', finished_at=clock_timestamp(),
+                inserted=%(inserted)s, revised=%(revised)s, unchanged=%(unchanged)s, stale=%(stale)s,
+                excluded=%(excluded)s WHERE id=%(run)s""",
+                         {**counts, "excluded": Jsonb(capture["excluded"]), "run": run})
+        return dict(counts, run=run)
+    except BaseException as exc:
+        with db.connect(dsn) as conn:
+            conn.execute("UPDATE ingest_run SET status='failed', finished_at=clock_timestamp(), error=%s WHERE id=%s",
+                         (type(exc).__name__ + ": " + str(exc).split("\n")[0][:300], run))
+        raise
+
+
+def _apply(conn, run, item):
+    kind, native = item["type"], item["native_id"]
+    _, _, table, key, _ = TYPES[kind]
+    current = conn.execute(sql.SQL("""SELECT p.id, p.projection, p.last_seen_at FROM {} t
+        JOIN provenance p ON p.id = t.evidence WHERE t.{} = %s FOR UPDATE OF t""").format(
+        sql.Identifier(table), sql.Identifier(key)), (native,)).fetchone()
+    # A revision may return after being superseded, so its provenance row can already exist.
+    row = conn.execute("""INSERT INTO provenance(source, record_type, native_id, revision, public_url,
+          retrieved_at, last_seen_at, payload_sha256, run_id, projection)
+        VALUES (%(source)s, %(type)s, %(native)s, %(revision)s, %(url)s, %(when)s, %(when)s, %(sha)s, %(run)s, %(projection)s)
+        ON CONFLICT (source, record_type, native_id, revision)
+        DO UPDATE SET last_seen_at = greatest(provenance.last_seen_at, excluded.last_seen_at)
+        RETURNING id, (xmax = 0) AS created""", dict(source=item["source"], type=kind, native=native, revision=item["revision"],
+                              url=item["page"]["public_url"], when=item["when"],
+                              sha=item["page"]["payload_sha256"], run=run,
+                              projection=Jsonb(item["record"].model_dump(mode="json")))).fetchone()
+    observed = row["id"]
+    if current and current["id"] == observed:
+        return "unchanged"
+    field = SOURCE_ORDER.get(kind)
+    ahead = getattr(item["record"], field) - current["projection"][field] if field and current else 0
+    if ahead < 0 and not row["created"]:
+        return "unchanged"  # Seen before, and still describes an earlier period.
+    if current is None:
+        outcome = "inserted"
+    elif ahead < 0 or ahead == 0 and item["when"] <= current["last_seen_at"]:
+        outcome = "stale"  # Older information loaded late is kept as history but not accepted.
+    else:
+        outcome = "revised"
+    conn.execute("INSERT INTO revision_event(run_id, previous, observed, outcome) VALUES (%s, %s, %s, %s)",
+                 (run, current and current["id"], observed, outcome))
+    if outcome != "stale":
+        _write(conn, kind, native, item["record"], observed)
+    return outcome
+
+
+def _write(conn, kind, native, record, evidence):
+    _, model, table, key, _ = TYPES[kind]
+    children = CHILDREN.get(kind, {})
+    values = {f: getattr(record, f) for f in model.model_fields if f not in children}
+    name = values.pop("client_name", None)
+    values["evidence"] = evidence
+    columns = [sql.Identifier(c) for c in values]
+    conn.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}").format(
+        sql.Identifier(table), sql.SQL(",").join(columns),
+        sql.SQL(",").join(sql.Placeholder() * len(columns)), sql.Identifier(key),
+        sql.SQL(",").join(sql.SQL("{0}=excluded.{0}").format(c) for c in columns)), list(values.values()))
+    for field, (child, shape) in children.items():
+        conn.execute(sql.SQL("DELETE FROM {} WHERE {}=%s").format(
+            sql.Identifier(child), sql.Identifier(key)), (native,))
+        for entry in getattr(record, field):
+            row = {key: native, **shape(entry)}
+            conn.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+                sql.Identifier(child), sql.SQL(",").join(map(sql.Identifier, row)),
+                sql.SQL(",").join(sql.Placeholder() * len(row))), list(row.values()))
+    entity = {"award_action": ("uei", values.get("recipient_uei"), None),
+              "lda_filing": ("lda_client", values.get("client_id"), name),
+              "fec_committee": ("fec_committee", native, values.get("name"))}.get(kind)
+    if entity:
+        conn.execute("""INSERT INTO source_entity(scheme, identifier, name, evidence) VALUES (%s,%s,%s,%s)
+            ON CONFLICT (scheme, identifier) DO UPDATE SET name=excluded.name, evidence=excluded.evidence
+            WHERE source_entity.name IS DISTINCT FROM excluded.name""", (*entity, evidence))

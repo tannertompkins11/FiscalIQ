@@ -20,7 +20,7 @@ Requests are limited to five pages per query, 100 rows per page, four million by
 
 The command writes unreviewed candidates only. For a trusted in-memory capture, pass independently verified Review objects to `Reviewed(sample, reviews).stage(year)`. A review requires exact UEI, organization ID, inclusive validity dates, positive evidence reference, named reviewer and explicit approval. Missing or overlapping matches block the batch. The caller must authenticate the reviewer, verify the evidence and check that the organization owns that UEI for the period. The adapter cannot authenticate a supplied string or detect alterations to a saved file.
 
-Staging returns provenance and contract_action fields alongside the reviewer and review evidence reference. A future database loader must validate those references, reconcile conflicting revisions, insert provenance, and set contract_action.evidence to its returned primary key in one transaction. No database writes or dashboard imports occur.
+Staging returns provenance and contract_action fields alongside the reviewer and review evidence reference. A future database loader must validate those references, reconcile conflicting revisions, insert provenance, and set contract_action.evidence to its returned primary key in one transaction. This command performs no database writes. `python -m fiscaliq ingest FILE` loads its output; reviews are then recorded in the database. See [backend guide](BACKEND.md).
 
 ## Validation
 

@@ -1,0 +1,229 @@
+"""Fictional source payloads for the demo database.
+
+Payloads use each API's wire shape and pass through the real connectors and loader, so the demo
+exercises production code. Totals are derived from the published fixture (pipeline.py), which lets
+tests check the whole path against known answers. Every URL is rewritten to example.invalid.
+"""
+from datetime import date, timedelta
+import json
+import re
+from urllib.parse import parse_qs, urlsplit
+
+import usaspending
+from pipeline import ORGS, generate
+
+from . import congress, db, entities, fec, ingest, lda
+
+REVIEWER = "Fictional Reviewer"
+AGENCIES = ["Fictional Department A", "Fictional Department B", "Fictional Department C"]
+DAYS = [(2, 15), (6, 14), (10, 4)]
+STRAY = "Arcwell Union Foundation"  # Resembles a reviewed organization but is never approved.
+SECTORS = ["Defense", "Healthcare", "Technology", "Energy"]
+COMMITTEES = [("simx01", "Simulated Oversight Committee", "House"), ("simx02", "Simulated Finance Committee", "Senate"),
+              ("simx03", "Simulated Infrastructure Committee", "House")]
+ROWS = {(r["org"], r["year"]): r for r in generate()}
+
+
+def slug(name):
+    return name.lower().replace(" ", "-")
+
+
+def uei(n):
+    return f"TESTUEI{n:05}"
+
+
+def pac(n):
+    return f"C999000{n:02}"
+
+
+def bill(sector, year):
+    """One simulated bill per sector and Congress. Real House bills never reach these numbers."""
+    return lda.sitting_congress(year), 90001 + SECTORS.index(sector)
+
+
+def _spending(url, body):
+    n_orgs = len(ORGS)
+    if url == usaspending.SEARCH:
+        day = body["filters"]["time_period"][0]["start_date"]
+        year, k = int(day[:4]), DAYS.index((int(day[5:7]), int(day[8:])))
+        rows = [{"generated_internal_id": f"CONT_AWD_SIM_{n}_{year}", "Action Date": day, "Mod": f"P{k}",
+                 "Recipient UEI": uei(n), "Transaction Amount": _actions(n, year)[k],
+                 "Awarding Agency": usaspending.AGENCY} for n in range(1, n_orgs + 2)]
+    elif url == usaspending.HISTORY:
+        n, year = map(int, body["award_id"].split("_")[-2:])
+        rows = [dict(id=f"CONT_TX_SIM_{n}_{year}_{k}", action_date=str(date(year, *DAYS[k])),
+                     modification_number=f"P{k}", type="D", federal_action_obligation=amount)
+                for k, amount in enumerate(_actions(n, year))]
+    else:
+        n = int(url.split("_")[-2])
+        return json.dumps(dict(recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
+    return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False, next=None))).encode()
+
+
+def _actions(n, year):
+    """An award, an increase and a deobligation that net to the fixture total."""
+    if n > len(ORGS):
+        return [7_000_000, 2_000_000, -1_000_000]
+    net = ROWS[ORGS[n - 1][0], year]["obligations"]
+    first, second = net * 7 // 10, net // 2
+    return [first, second, net - first - second]
+
+
+def _filings(year):
+    for n, (name, sector, _, topic, *_) in enumerate(ORGS, 1):
+        total = ROWS[name, year]["lobbying"]
+        quarters = [total // 4] * 3 + [total - 3 * (total // 4)]
+        cong, number = bill(sector, year)
+        for q, amount in enumerate(quarters, 1):
+            cite = (f"Issues in H.R. {number} ({cong}th Congress), the Simulated {sector} Act" if q % 2
+                    else f"Issues in H.R. {number} and S. 99001, simulated appropriations")
+            if (n, year, q) == (n, 2024, 2) and n % 2:
+                yield _filing(year, q, f"Q{q}", n, name, topic, cite, expenses=amount + 990_000, late=20)
+                yield _filing(year, q, f"{q}A", n, name, topic, cite, expenses=amount, late=55)
+            else:
+                yield _filing(year, q, f"Q{q}", n, name, topic, cite, expenses=amount, late=20)
+            if n % 3 == 0:
+                yield _filing(year, q, f"Q{q}", n, name, topic, cite, income=30_000 + 5_000 * n, late=18, firm=True)
+    yield _filing(year, 1, "Q1", 77, STRAY, "Community care", "No bill named", expenses=60_000, late=19)
+    yield _filing(year, 1, "RR", 77, STRAY, "Community care", "", late=1)
+
+
+def _filing(year, quarter, kind, n, name, topic, description, income=None, expenses=None, late=20, firm=False):
+    posted = date(year + quarter // 4, quarter % 4 * 3 + 1, 1) + timedelta(days=late)
+    return dict(filing_uuid=f"sim-{year}-{kind.lower()}-{n}{'-firm' if firm else ''}", filing_type=kind, filing_year=year,
+                filing_period=list(lda.QUARTERS)[quarter - 1], income=income and f"{income}.00",
+                expenses=expenses and f"{expenses}.00", dt_posted=f"{posted}T09:00:00-04:00",
+                registrant=dict(id=(5000 if firm else 1000) + n, name="Fictional registrant"),
+                client=dict(id=(3000 if firm else 2000) + n, name=name.upper()),
+                lobbying_activities=[dict(general_issue_code_display=topic, description=description,
+                                          lobbyists=[dict(lobbyist=dict(last_name="DISCARDED"))])])
+
+
+def _lda(url):
+    query = parse_qs(urlsplit(url).query)
+    year, name, page = int(query["filing_year"][0]), query["client_name"][0].upper(), int(query["page"][0])
+    rows = [f for f in _filings(year) if name in f["client"]["name"]]
+    part = rows[(page - 1) * lda.PAGE_SIZE:page * lda.PAGE_SIZE]
+    more = page * lda.PAGE_SIZE < len(rows)
+    return json.dumps(dict(count=len(rows), next="more" if more else None, previous=None, results=part)).encode()
+
+
+def _pac(n):
+    name = ORGS[n - 1][0] if n <= len(ORGS) else STRAY
+    return dict(committee_id=pac(n), name=f"{name} PAC".upper(), cycles=[2024, 2026], committee_type="Q", designation="B",
+                organization_type="C", affiliated_committee_name=name.upper(), treasurer_name="DISCARDED")
+
+
+def _recipient(n, cycle):
+    return dict(committee_id=f"C998000{n:02}", name=f"DEMO COMMITTEE {n:02}", cycle=cycle, committee_type="H", designation="P",
+                organization_type=None, affiliated_committee_name=None)
+
+
+def _fec_rows(n, cycle):
+    reports, rows = [], []
+    for year in (cycle - 1, cycle):
+        if year > 2025:
+            break
+        total = ROWS[ORGS[n - 1][0], year]["contributions"] if n <= len(ORGS) else 12_000
+        for half, amount in ((1, total // 2), (2, total - total // 2)):
+            number = n * 100_000 + year * 10 + half
+            stray = 500 if n > len(ORGS) and half == 1 else 0  # One deliberate reconciliation failure.
+            versions = [(number, True, amount)]
+            if (year, half) == (2024, 1):
+                versions.insert(0, (number + 50_000, False, amount + 1_000))
+            for file_number, current, value in versions:
+                reports.append(dict(committee_id=pac(n), file_number=file_number, report_type=f"M{half}", report_year=year,
+                                    coverage_start_date=f"{year}-{'01-01' if half == 1 else '07-01'}T00:00:00",
+                                    coverage_end_date=f"{year}-{'06-30' if half == 1 else '12-31'}T00:00:00",
+                                    most_recent=current, fed_candidate_committee_contributions_period=value + stray))
+                base = dict(committee_id=pac(n), line_number="23", file_number=file_number, entity_type="CCM",
+                            recipient_committee_id=_recipient((n + half) % 4 + 1, cycle)["committee_id"],
+                            recipient_committee=_recipient((n + half) % 4 + 1, cycle), candidate_id=None,
+                            recipient_name="DISCARDED", disbursement_date=f"{year}-0{half * 4}-12")
+                rows.append(dict(base, sub_id=f"{file_number}1", transaction_id=f"SB23.{year}{half}",
+                                 disbursement_amount=value, memo_code=None))
+                rows.append(dict(base, sub_id=f"{file_number}2", transaction_id=f"SB23.{year}{half}M",
+                                 disbursement_amount=value, memo_code="X"))
+    return reports, rows
+
+
+def _fec(url):
+    parts = urlsplit(url)
+    n = int(re.search(r"C999000(\d\d)", url)[1])
+    if parts.path.endswith("/reports/"):
+        cycle = int(parse_qs(parts.query)["cycle"][0])
+        body = dict(results=_fec_rows(n, cycle)[0], pagination=dict(pages=1))
+    elif "schedule_b" in parts.path:
+        cycle = int(parse_qs(parts.query)["two_year_transaction_period"][0])
+        body = dict(results=_fec_rows(n, cycle)[1], pagination=dict(last_indexes=None))
+    else:
+        body = dict(results=[_pac(n)])
+    return json.dumps(body).encode()
+
+
+def _congress(url):
+    path = urlsplit(url).path
+    cong, kind, number = re.search(r"/bill/(\d+)/(\w+)/(\d+)", path).groups()
+    k = int(number) % 10 if kind == "hr" else 0
+    if path.endswith("/committees"):
+        picks = [COMMITTEES[k % 3], COMMITTEES[1]] if kind == "hr" else [COMMITTEES[1]]
+        body = dict(committees=[dict(systemCode=c, name=name, chamber=chamber) for c, name, chamber in dict.fromkeys(picks)])
+    else:
+        title = f"Simulated {SECTORS[k - 1]} Act" if kind == "hr" else "Simulated Appropriations Act"
+        year = 2023 if cong == "118" else 2025
+        body = dict(bill=dict(congress=int(cong), type=kind.upper(), number=number, title=title,
+                              introducedDate=f"{year}-02-03", policyArea=dict(name="Simulated policy area"),
+                              laws=[dict(type="Simulated Law", number=f"{cong}-9901")] if kind == "s" else [],
+                              latestAction=dict(actionDate=f"{year}-05-20", text="Simulated action.")))
+    return json.dumps(body).encode()
+
+
+def _mark(capture):
+    """Point every page at a reserved domain so that fixtures can never pass as official records."""
+    for page in capture["pages"]:
+        parts = urlsplit(page["public_url"])
+        page["public_url"] = f"https://example.invalid/synthetic/{parts.netloc}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+    return capture
+
+
+def captures():
+    for year in (2023, 2024, 2025):
+        for day in DAYS:
+            batch = ingest.from_usaspending(usaspending.capture(date(year, *day), _spending))
+            for record in batch["records"]:
+                record["fields"]["awarding_agency"] = AGENCIES[int(record["fields"]["recipient_uei"][-5:]) % 3]
+            yield _mark(batch)
+        for name, *_ in ORGS:
+            yield _mark(lda.capture(name, year, _lda))
+    for n in range(1, len(ORGS) + 2):
+        for cycle in (2024, 2026):
+            yield _mark(fec.capture(pac(n), cycle, _fec))
+    ids = [f"{c}-hr-{90001 + k}" for c in (118, 119) for k in range(4)] + ["118-s-99001", "119-s-99001"]
+    yield _mark(congress.capture(ids, _congress))
+
+
+def seed(dsn=None):
+    """Load every capture and approve the eight fictional organizations. Refuses production databases."""
+    with db.connect(dsn) as conn:
+        if db.dataset_kind(conn) != "synthetic":
+            raise ValueError("Synthetic data can only be loaded into a synthetic database")
+        if conn.execute("SELECT 1 FROM organization LIMIT 1").fetchone():
+            raise ValueError("Database is already seeded")
+    totals = {}
+    for capture in captures():
+        for key, n in ingest.load(capture, dsn).items():
+            totals[key] = totals.get(key, 0) + n if key != "run" else n
+    with db.connect(dsn) as conn:
+        for n, (name, sector, *_) in enumerate(ORGS, 1):
+            org = slug(name)
+            entities.add_organization(conn, org, name, sector)
+            for scheme, identifier, relation in (("uei", uei(n), "same_entity"), ("lda_client", str(2000 + n), "same_entity"),
+                                                 ("lda_client", str(3000 + n), "same_entity"), ("fec_committee", pac(n), "connected_pac")):
+                if identifier == str(3000 + n) and n % 3:
+                    continue
+                entities.decide(conn, scheme=scheme, identifier=identifier, org_id=org, decision="approved",
+                                relation=relation, reviewer=REVIEWER, valid_from=date(2023, 1, 1), valid_to=date(2025, 12, 31),
+                                evidence_url="https://example.invalid/synthetic/review",
+                                rationale="Fictional approval for the demo dataset.")
+        entities.propose(conn)
+    return totals
