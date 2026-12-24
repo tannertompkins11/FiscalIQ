@@ -86,11 +86,22 @@ class ApiTests(ApiCase):
             if e["amount"]:
                 self.assertEqual(sum(Decimal(p["amount"]) for p in proof), Decimal(e["amount"]))
             if e["basis"] == "reviewed":
-                self.assertEqual(proof[0]["reviewer"], "Fictional Reviewer")
+                self.assertEqual(proof[0]["reviewer"], "a reviewer")
             self.assertTrue(all(p["rationale"] for p in proof))
-        inferred = [e for e in two["edges"] if e["basis"] == "inferred"]
+        inferred = [e for e in two["edges"] if e["inferred_records"] == e["records"]]
+        self.assertTrue(all(e["basis"] == "inferred" for e in inferred))
         self.assertTrue(inferred and all("S. 99001" in p["rationale"] for e in inferred for p in self.get(
             "evidence", year=2024, **{k: e[k] for k in ("src_type", "src_id", "dst_type", "dst_id", "kind")})))
+
+    def test_partial_assumptions_remain_visible(self):
+        result = self.get("graph", type="organization", id="meridian-vale", year=2024, depth=2)
+        mixed = [e for e in result["edges"] if 0 < e["inferred_records"] < e["records"]]
+        self.assertTrue(mixed)
+        for edge in mixed:
+            self.assertEqual(edge["basis"], "inferred")
+            proof = self.get("evidence", year=2024, **{k: edge[k] for k in
+                             ("src_type", "src_id", "dst_type", "dst_id", "kind")})
+            self.assertEqual({p["basis"] for p in proof}, {"documented", "inferred"})
 
     def test_shared_bill_connects_clients(self):
         result = self.get("graph", type="bill", id="118-hr-90001", year=2024)

@@ -52,7 +52,7 @@ def capture(committee_id, cycle, transport):
                 report_id=key, committee_id=committee_id, file_number=file_number,
                 report_type=text(row["report_type"]), report_year=int(row["report_year"]),
                 coverage_start=start, coverage_end=end, most_recent=row["most_recent"],
-                contributions_reported=money(row["fed_candidate_committee_contributions_period"] or 0)))
+                contributions_reported=money(row["fed_candidate_committee_contributions_period"])))
         pages = body["pagination"]["pages"]
         require(type(pages) is int, "Invalid page")
         if number >= pages:

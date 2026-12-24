@@ -72,7 +72,7 @@ def load(capture, dsn=None):
     except BaseException as exc:
         with db.connect(dsn) as conn:
             conn.execute("UPDATE ingest_run SET status='failed', finished_at=clock_timestamp(), error=%s WHERE id=%s",
-                         (type(exc).__name__ + ": " + str(exc).split("\n")[0][:300], run))
+                         (type(exc).__name__, run))
         raise
 
 

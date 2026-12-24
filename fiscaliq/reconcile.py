@@ -17,7 +17,8 @@ def _frame(conn, query):
 
 
 def _cents(series):
-    return series.map(lambda v: int(v * 100)).astype("int64")
+    # Preserve arbitrary-size integer cents across group sums and outer joins.
+    return pd.Series([int(v * 100) for v in series], index=series.index, dtype=object)
 
 
 def panel(conn):
@@ -44,8 +45,11 @@ def panel(conn):
         {"in_house_expense": "lobbying", "outside_income": "outside_income"}))
 
     giving = _frame(conn, "SELECT committee_id, file_number, paid_on, amount, memo FROM fec_disbursement")
-    current = _frame(conn, "SELECT committee_id, file_number FROM fec_report WHERE most_recent").drop_duplicates()
-    giving = giving[~giving.memo.astype(bool)].merge(current, on=["committee_id", "file_number"])
+    current = _frame(conn, "SELECT committee_id, file_number, contributions_reported FROM fec_report WHERE most_recent")
+    keys = ["committee_id", "file_number"]
+    giving = giving[~giving.memo.astype(bool)].merge(current, on=keys, validate="many_to_one")
+    itemized = giving.groupby(keys)["amount"].transform("sum")
+    giving = giving[itemized == giving.contributions_reported]
     giving = attach(giving, "fec_committee", "committee_id", "paid_on").assign(measure="contributions", value=lambda d: _cents(d.amount))
 
     rows = pd.concat([d[["org_id", "year", "measure", "value"]] for d in (actions, lobbying, giving)])
@@ -60,7 +64,7 @@ def differences(conn):
     left["sql"] = _cents(left["sql"])
     right = panel(conn).stack().rename("pandas").reset_index()
     both = left.merge(right, how="outer", on=["org_id", "year", "measure"])
-    return both[both["sql"].fillna(-1) != both["pandas"].fillna(-1)]
+    return both[both["sql"].isna() | both["pandas"].isna() | (both["sql"] != both["pandas"])]
 
 
 def export(conn, directory):

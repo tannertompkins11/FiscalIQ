@@ -55,16 +55,24 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 | Source | Rule |
 |---|---|
 | LDA | The latest amendment replaces earlier reports for the same registrant, client and quarter. Several originals with no later amendment are ambiguous and excluded. In-house expenses and outside-firm income are never added, because in-house totals can include payments to firms. |
-| FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Itemized amounts are compared with the total stated on the report. |
+| FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
 | USAspending | Signed actions by action date, from the existing pilot capture. |
 
 Lobbyist names, filing descriptions, payee names and individual payees are dropped before anything is written.
 
+## Reporting safeguards
+
+- The SQL reporting views and the independent pandas check both apply the report-level reconciliation rule. A report can be excluded even when a discrepancy reflects a legitimate omission from our narrow scope. Check the unreconciled report count before using any subtotal. Earlier captures may have treated missing reported amounts as zero. Recapture them before approval.
+- The pandas comparison uses integer cents, including amounts beyond signed 64-bit range. A negative cent and an absent record are distinct.
+- A graph edge is partly assumed if any contributing citation depends on an inference. The API retains each record's basis and the number inferred. The evidence response withholds reviewer names. Reviewer identities remain in the private audit log. Keep names out of free-text rationales and evidence URLs too.
+- Ingestion failures store the exception class only. Detailed errors can contain source values and should stay in a private session.
+
 ## Limits
 
 - Live checks so far are small. See the results below. No live record is approved, published or stored in this repository.
 - Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
+- Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Records deleted at the source are not detected. A capture proves what was seen, not what is missing.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
@@ -73,7 +81,7 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 
 ## Live check, 24 December 2026
 
-Run privately against all four sources. Every entity stayed unmapped, so every production total stayed empty.
+The initial connector run was reported privately across all four sources. The later reconciliation audit used fictional records only. Every entity stayed unmapped, so every production total stayed empty.
 
 | Source | Result |
 |---|---|

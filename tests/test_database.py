@@ -84,6 +84,11 @@ class LoadTests(DatabaseCase):
         self.assertEqual(self.one("SELECT count(*) FROM provenance"), 0)
         self.assertEqual(self.one("SELECT count(*) FROM ingest_run WHERE status='failed'"), 6)
 
+    def test_error_log_omits_free_text(self):
+        with self.assertRaises(ValueError):
+            self.load(actions(("a", "1"), private_note="discard me"))
+        self.assertEqual(self.one("SELECT error FROM ingest_run"), "ValidationError")
+
     def test_concurrent_loads(self):
         with ThreadPoolExecutor(6) as pool:
             results = list(pool.map(lambda _: self.load(actions(("a", "5"), ("b", "6"))), range(6)))
@@ -213,6 +218,42 @@ class ReviewTests(DatabaseCase):
     def test_unreconciled_report_is_flagged(self):
         self.assertEqual(self.one("SELECT count(*) FROM fec_reconciliation WHERE difference<>0 AND committee_id<>'C99900009'"), 0)
         self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='unreconciled_reports'"), 3)
+
+    def test_mismatched_mapped_report_excluded_from_every_total(self):
+        with db.connect(self.dsn) as conn:
+            row = conn.execute("""UPDATE fec_report SET contributions_reported=contributions_reported+0.01
+                WHERE committee_id='C99900001' AND report_year=2024 AND report_type='M1' AND most_recent
+                RETURNING file_number""").fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(conn.execute("""SELECT count(*) AS n FROM pac_giving g
+                JOIN fec_disbursement d ON d.sub_id=g.transaction_id WHERE d.file_number=%s""",
+                (row["file_number"],)).fetchone()["n"], 0)
+            self.assertEqual(conn.execute("""SELECT contributions_count AS n FROM organization_year
+                WHERE org_id='meridian-vale' AND year=2024""").fetchone()["n"], 1)
+            self.assertEqual(conn.execute("""SELECT count(*) AS n FROM graph_record
+                WHERE kind='pac_contribution' AND src_id='C99900001'
+                AND on_date BETWEEN '2024-01-01' AND '2024-06-30'""").fetchone()["n"], 0)
+            self.assertEqual(conn.execute("""SELECT effect FROM quality_check
+                WHERE id='unreconciled_reports'""").fetchone()["effect"], "excluded")
+            self.assertTrue(reconcile.differences(conn).empty)
+
+    def test_negative_cent_is_distinct_from_missing(self):
+        with db.connect(self.dsn) as conn:
+            conn.execute("DELETE FROM award_action WHERE transaction_id <> 'CONT_TX_SIM_1_2024_0'")
+            conn.execute("UPDATE award_action SET obligation=-0.01")
+            conn.execute("""CREATE OR REPLACE VIEW contract_action AS
+                SELECT a.transaction_id, a.award_id, m.org_id, a.action_date, a.obligation, a.evidence,
+                a.recipient_uei, a.awarding_agency, m.review_id
+                FROM award_action a JOIN approved_mapping m ON false""")
+            self.assertEqual(reconcile.differences(conn)['pandas'].tolist(), [-1])
+
+    def test_cents_do_not_wrap_at_signed_64_bits(self):
+        with db.connect(self.dsn) as conn:
+            conn.execute("UPDATE award_action SET obligation=9999999999999999.99")
+            conn.execute("""INSERT INTO award_action
+                SELECT transaction_id || '.' || i, award_id, recipient_uei, awarding_agency, action_date,
+                modification, obligation, evidence FROM award_action CROSS JOIN generate_series(1,12) i""")
+            self.assertTrue(reconcile.differences(conn).empty)
 
     def test_pandas_catches_a_changed_total(self):
         with db.connect(self.dsn) as conn:

@@ -135,7 +135,7 @@ def graph(conn: Conn, type: NodeType, id: str, year: Year = 2025,
             break
         found = rows(conn, f"""WITH f AS (SELECT * FROM unnest(%(types)s::text[], %(ids)s::text[]) AS f(type, id))
             SELECT src_type, src_id, dst_type, dst_id, kind,
-              CASE WHEN bool_or(basis='documented') THEN 'documented' ELSE min(basis) END AS basis,
+              CASE WHEN bool_or(basis='inferred') THEN 'inferred' ELSE min(basis) END AS basis,
               count(*) AS records,
               count(*) FILTER (WHERE basis='inferred') AS inferred_records, sum(amount) AS amount, max(measure) AS measure
             FROM graph_record WHERE ((src_type, src_id) IN (SELECT type, id FROM f)
@@ -166,9 +166,9 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
     """Every source record or review behind one relationship."""
     result = rows(conn, f"""SELECT g.basis, g.on_date, g.amount, g.measure, g.rationale, count(*) OVER () AS total_records,
           p.source, p.record_type, p.native_id, p.revision, p.payload_sha256, p.retrieved_at,
-          coalesce(p.public_url, r.evidence_url) AS public_url, v.name AS reviewer, r.decided_at
+          coalesce(p.public_url, r.evidence_url) AS public_url, CASE WHEN r.id IS NOT NULL THEN 'a reviewer' END AS reviewer, r.decided_at
         FROM graph_record g LEFT JOIN provenance p ON p.id=g.evidence
-        LEFT JOIN mapping_review r ON r.id=g.review_id LEFT JOIN reviewer v ON v.id=r.reviewer_id
+        LEFT JOIN mapping_review r ON r.id=g.review_id
         WHERE (src_type, src_id, dst_type, dst_id, kind)=(%(st)s, %(si)s, %(dt)s, %(di)s, %(k)s) AND {IN_YEAR}
         ORDER BY on_date, p.native_id LIMIT %(limit)s OFFSET %(offset)s""",
                   dict(st=src_type, si=src_id, dt=dst_type, di=dst_id, k=kind, year=year, limit=limit, offset=offset))
