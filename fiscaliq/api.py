@@ -134,7 +134,9 @@ def funding(conn: Conn, org_id: str, fiscal_year: Year):
           sum(r.account_obligation) FILTER (WHERE r.difference=0) AS account_obligation
         FROM (SELECT DISTINCT award_id FROM contract_action WHERE org_id=%s
               AND action_date >= make_date(%s - 1, 10, 1) AND action_date < make_date(%s, 10, 1)) c
-        LEFT JOIN award_funding_reconciliation r USING (award_id)""", (org_id, fiscal_year, fiscal_year))[0]
+        LEFT JOIN award_funding_reconciliation r ON r.award_id = c.award_id AND EXISTS (
+          SELECT 1 FROM funding_line l WHERE l.award_id = c.award_id AND l.org_id = %s AND l.fiscal_year = %s)""",
+                  (org_id, fiscal_year, fiscal_year, org_id, fiscal_year))[0]
     return dict(fiscal_year=fiscal_year, accounts=found, coverage=awards)
 
 
