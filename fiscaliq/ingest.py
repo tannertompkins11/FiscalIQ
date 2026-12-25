@@ -6,7 +6,7 @@ import json
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from . import db
+from . import db, spending
 from .records import CHILDREN, SOURCE_ORDER, TYPES, revision
 from .transport import require
 
@@ -50,7 +50,34 @@ def _validate(capture):
             continue
         batch[identity] = dict(type=item["type"], source=source, native_id=item["native_id"],
                                record=record, revision=digest, page=page, when=when, version=version)
+    windows = [b for b in batch.values() if b["type"] == "award_window"]
+    if windows:
+        require(len(windows) == 1 and len(batch) == len(capture["records"]), "Expected one complete listing")
+        _check_window(capture, windows[0], [b for b in batch.values() if b["type"] == "award_action"])
     return sorted(batch.values(), key=lambda b: TYPES[b["type"]][4])
+
+
+def _check_window(capture, item, actions):
+    """An incomplete or misdated listing could wrongly retire previously accepted transactions."""
+    w = item["record"]
+    start, end, uei = w.start_date, w.end_date, w.recipient_uei
+    require(spending.FIRST <= start <= end <= spending.LAST and (end - start).days < spending.MAX_DAYS,
+            "Invalid listing dates")
+    require(w.window_id == f"{uei}:{start}:{end}" and
+            capture["scope"] == dict(recipient_uei=uei, start=str(start), end=str(end)), "Listing scope mismatch")
+    request = item["page"].get("request") or {}
+    filters = request.get("filters", {})
+    require(item["page"] is capture["pages"][0] and request.get("page") == 1
+            and filters == dict(recipient_search_text=[uei], award_type_codes=list("ABCD"),
+                                time_period=[dict(start_date=str(start), end_date=str(end))]),
+            "Missing first search page for listing")
+    for action in actions:
+        record = action["record"]
+        require(record.recipient_uei == uei and start <= record.action_date <= end and action["when"] >= item["when"],
+                "Action outside listing scope")
+    require(sorted(t.transaction_id for t in w.transactions) == sorted(a["native_id"] for a in actions),
+            "Listing transactions do not match actions")
+    require(w.net_obligation == sum(a["record"].obligation for a in actions), "Listing total does not match actions")
 
 
 def load(capture, dsn=None):

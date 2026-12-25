@@ -62,6 +62,7 @@ def capture_window(uei, start, end, transport):
                  sort="Action Date", order="asc")
     awards = {}
     for row, _ in _pages(out, SEARCH, query):
+        require(UEI.fullmatch(row["Recipient UEI"] or ""), "Search recipient unresolved")
         if row["Recipient UEI"] != uei:
             out.skip("other_recipient")  # The search also matches related recipients; those need their own review.
             continue
@@ -126,9 +127,8 @@ def capture_funding(award_ids, transport):
         for row, _ in _pages(out, FUNDING, dict(award_id=award_id, sort="reporting_fiscal_date", order="asc")):
             if row["transaction_obligated_amount"] is None:
                 continue  # An outlay-only row.
-            if not ACCOUNT.fullmatch(row["federal_account"] or ""):
-                out.skip("no_federal_account")  # The award then fails reconciliation instead of losing money silently.
-                continue
+            # Even omitted amounts that net to zero could change program or fiscal-year totals.
+            require(ACCOUNT.fullmatch(row["federal_account"] or ""), "Funding line lacks a federal account")
             code, name = row["program_activity_code"], row["program_activity_name"]
             key = (row["federal_account"], text(row["account_title"]), code or "", " ".join((name or "").split()),
                    row["reporting_fiscal_year"], row["reporting_fiscal_month"])
@@ -144,14 +144,16 @@ def capture_funding(award_ids, transport):
     for account, year in sorted(wanted):
         body, page = out.get(f"{BASE}federal_accounts/{account}/", dict(fiscal_year=year))
         require(body["federal_account_code"] == account and int(body["fiscal_year"]) == year, "Unexpected account")
-        if body["total_budgetary_resources"] is None or body["total_obligated_amount"] is None:
+        if (body["total_budgetary_resources"] is None or body["total_obligated_amount"] is None
+                or not body["children"] or any(c["budgetary_resources_amount"] is None or c["obligated_amount"] is None
+                                               for c in body["children"])):
             out.skip("account_year_not_reported")
             continue
         totals = {}
         for total, part in (("total_budgetary_resources", "budgetary_resources_amount"),
                             ("total_obligated_amount", "obligated_amount")):
             totals[total] = money(body[total])
-            require(sum(Decimal(money(c[part] or 0)) for c in body["children"]) == Decimal(totals[total]),
+            require(sum(Decimal(money(c[part])) for c in body["children"]) == Decimal(totals[total]),
                     "Treasury accounts do not add up to the federal account")
         key = f"{account}:{year}"
         out.add("federal_account_year", key, page, dict(

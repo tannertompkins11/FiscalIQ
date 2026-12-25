@@ -35,6 +35,8 @@ def _actions(conn, contested):
     windows = {}
     for w in conn.execute("""SELECT w.*, p.last_seen_at, array(SELECT transaction_id FROM award_window_action l
             WHERE l.window_id=w.window_id) AS listed FROM award_window w JOIN provenance p ON p.id=w.evidence"""):
+        if w["evidence"] in contested:
+            continue
         windows.setdefault(w["recipient_uei"], []).append((w["start_date"], w["end_date"], w["last_seen_at"], set(w["listed"])))
     keep = [a.evidence not in contested and not any(
         start <= a.action_date <= end and seen > a.last_seen_at and a.transaction_id not in listed
@@ -64,11 +66,18 @@ def funding(conn):
     def owner(uei, day):
         return next((m["org_id"] for m in maps if m["identifier"] == uei and m["first"] <= day < m["stop"]), None)
 
-    held = {(a.award_id, owner(a.recipient_uei, a.action_date)) for a in _actions(conn, contested).itertuples()}
+    held, recipients = set(), {}
+    for a in _actions(conn, contested).itertuples():
+        org = owner(a.recipient_uei, a.action_date)
+        recipients.setdefault(a.award_id, set()).add(a.recipient_uei)
+        if org:
+            held.add((a.award_id, org))
     lines, totals = {}, {}
     for row in conn.execute("SELECT * FROM award_funding_line"):
         lines.setdefault(row["award_id"], []).append(row)
     for award in conn.execute("SELECT * FROM award_funding").fetchall():
+        if recipients.get(award["award_id"]) != {award["recipient_uei"]}:
+            continue
         rows = lines.get(award["award_id"], [])
         if award["evidence"] in contested or sum(int(r["obligation"] * 100) for r in rows) != int(award["account_obligation"] * 100):
             continue
