@@ -14,7 +14,7 @@ Year = Annotated[int, Query(ge=2023, le=2025)]
 Measure = Literal["obligations", "lobbying", "contributions"]
 Sector = Literal["Defense", "Healthcare", "Technology", "Energy"]
 NodeType = Literal["organization", "recipient", "lda_client", "committee", "agency", "issue", "bill",
-                   "congressional_committee"]
+                   "congressional_committee", "award", "federal_account"]
 NOTICE = ("Separate financial measures from public records. Shared bills, issues or committees show overlap "
           "in the records. They do not show that spending caused a decision.")
 COLUMNS = ("src_type", "src_id", "dst_type", "dst_id", "kind")
@@ -56,7 +56,7 @@ def meta(conn: Conn):
     """Dataset kind, coverage and quality. Clients must show the dataset kind."""
     return dict(dataset=db.dataset_kind(conn), notice=NOTICE, years=[2023, 2024, 2025],
                 sources=rows(conn, """SELECT source, count(*) AS runs, max(finished_at) AS last_success,
-                    sum(inserted) AS records FROM ingest_run WHERE status='succeeded' GROUP BY source ORDER BY source"""),
+                    sum(inserted) AS records, sum(conflict) AS conflicts FROM ingest_run WHERE status='succeeded' GROUP BY source ORDER BY source"""),
                 quality=rows(conn, "SELECT * FROM quality_check"))
 
 
@@ -113,6 +113,38 @@ def records(conn: Conn, org_id: str, measure: Measure, year: Year,
         FROM ({query}) f JOIN provenance p ON p.id=f.evidence WHERE extract(year FROM on_date)=%(year)s
         ORDER BY on_date, f.id LIMIT %(limit)s OFFSET %(offset)s""",
                 dict(org=org_id, year=year, limit=limit, offset=offset))
+
+
+@app.get("/api/organizations/{org_id}/funding")
+def funding(conn: Conn, org_id: str, fiscal_year: Year):
+    """Federal accounts and program activities reported for an organization's approved awards.
+
+    Fiscal years, not calendar years. The amounts describe the same commitments as contract
+    obligations from another angle, so the two must not be added."""
+    found = rows(conn, """SELECT federal_account, account_title, agency, program_activity_code, program_activity_name,
+          awards, obligation, account_obligated, account_resources,
+          CASE WHEN account_obligated > 0 THEN round(100 * sum(obligation) OVER (PARTITION BY federal_account)
+            / account_obligated, 2) END AS account_share
+        FROM organization_funding WHERE org_id=%s AND fiscal_year=%s
+        ORDER BY sum(obligation) OVER (PARTITION BY federal_account) DESC, federal_account, obligation DESC""",
+                 (org_id, fiscal_year))
+    # Only awards with an action in this fiscal year, so the counts match what the table could show.
+    awards = rows(conn, """SELECT count(*) AS awards, count(r.award_id) FILTER (WHERE r.difference=0) AS traced,
+          sum(r.total_obligation) FILTER (WHERE r.difference=0) AS award_obligation,
+          sum(r.account_obligation) FILTER (WHERE r.difference=0) AS account_obligation
+        FROM (SELECT DISTINCT award_id FROM contract_action WHERE org_id=%s
+              AND action_date >= make_date(%s - 1, 10, 1) AND action_date < make_date(%s, 10, 1)) c
+        LEFT JOIN award_funding_reconciliation r USING (award_id)""", (org_id, fiscal_year, fiscal_year))[0]
+    return dict(fiscal_year=fiscal_year, accounts=found, coverage=awards)
+
+
+@app.get("/api/organizations/{org_id}/coverage")
+def coverage(conn: Conn, org_id: str):
+    """How much of each approved mapping was captured. Uncaptured days can raise or lower a total."""
+    result = rows(conn, "SELECT * FROM organization_coverage WHERE org_id=%s ORDER BY year", (org_id,))
+    if not result:
+        raise HTTPException(404, "Unknown organization")
+    return result
 
 
 # Undated relationships (bill referrals) always apply; mappings apply when their period meets the year.

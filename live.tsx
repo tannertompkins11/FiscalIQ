@@ -8,6 +8,11 @@ type Key = "obligations"|"lobbying"|"contributions"
 type Totals = Record<Key,string|null>
 type Org = Totals & {org_id:string,name:string,sector:string,outside_income:string|null}
 type Quarter = Totals & {quarter_start:string}
+type Coverage = {year:number,contract_days:number|null,contract_days_covered:number|null,pac_days:number|null,pac_days_covered:number|null,
+  lobbying_quarters:number,pac_refunds_reported:string|null,pac_reports_without_refund_data:number}
+type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
+  awards:number,obligation:string,account_share:string|null}
+type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null}}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
 
 const metrics:[Key,string,string][] = [
@@ -56,6 +61,25 @@ function Trend({rows,metric,year}:{rows:Quarter[],metric:Key,year:number}){
   </svg>
 }
 
+/** States how much of the year was captured for one measure, so a partial total is never read as complete. */
+function covered(c:Coverage,metric:Key){
+  if(metric==="lobbying")return {part:c.lobbying_quarters<4,text:`${c.lobbying_quarters} of 4 quarters have a usable report.`}
+  const [days,seen,what]=metric==="obligations"?[c.contract_days,c.contract_days_covered,"Complete award listings"]:[c.pac_days,c.pac_days_covered,"Reconciled PAC reports"]
+  return days?{part:(seen??0)<days,text:`${what} cover ${seen??0} of ${days} days.`}:{part:true,text:"No approved identifier for this measure."}
+}
+
+function Accounts({data,year}:{data:Funding,year:number}){
+  const c=data.coverage,gap=c.award_obligation!==null&&c.account_obligation!==null&&+c.award_obligation!==+c.account_obligation
+  return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded, and it does not name a bill.</p>
+    {data.accounts.length?<div className="scroll"><table><thead><tr><th>Federal account</th><th>Program activity</th><th>Awards</th><th>Obligated in FY {year}</th><th>Share of account</th></tr></thead>
+      <tbody>{data.accounts.map((a,i)=>{const first=data.accounts[i-1]?.federal_account!==a.federal_account
+        return <tr key={a.federal_account+a.program_activity_code+a.program_activity_name}><td>{first&&<>{a.account_title}<br/><span>{a.federal_account}{a.agency&&` · ${a.agency}`}</span></>}</td>
+          <td>{a.program_activity_name??"Not stated"}</td><td>{a.awards}</td><td>{usd(a.obligation)}</td><td>{first&&(a.account_share===null?"—":`${a.account_share}%`)}</td></tr>})}</tbody></table></div>
+      :<p>No account funding is available for this fiscal year.</p>}
+    <p>{c.traced} of {c.awards} {c.awards===1?"award":"awards"} with activity in FY {year} {c.traced===1?"has":"have"} funding lines that match the total stated on the award.
+      {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p></>
+}
+
 export function Live({meta}:{meta:Meta}){
   const [year,Y]=useState(2025),[sector,S]=useState(""),[metric,M]=useState<Key>("obligations")
   const [focus,F]=useState(""),[explore,E]=useState(false)
@@ -67,9 +91,12 @@ export function Live({meta}:{meta:Meta}){
   const org=list.find(o=>o.org_id===focus)??list[0]
   const quarters=useApi<Quarter[]>(org&&!explore?`/api/organizations/${org.org_id}/quarters`:null)
   const records=useApi<Rec[]>(org&&!explore?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
+  const coverage=useApi<Coverage[]>(org&&!explore?`/api/organizations/${org.org_id}/coverage`:null)
+  const funding=useApi<Funding>(org&&!explore?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
+  const now=coverage.data?.find(c=>c.year===year),extent=now&&covered(now,metric)
   const label=metrics.find(m=>m[0]===metric)![1]
   const max=Math.max(1,...list.map(o=>+(o[metric]??0)))
-  const error=orgs.error??totals.error??before.error??quarters.error??records.error
+  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error
   return <>
     <header><div><strong><i>▥</i> Fiscal<span>IQ</span></strong><nav>
       {["Overview","Influence Explorer"].map((s,i)=><button key={s} aria-pressed={explore===!!i} onClick={()=>E(!!i)}>{s}</button>)}
@@ -100,6 +127,9 @@ export function Live({meta}:{meta:Meta}){
         <article><small>ORGANIZATION &nbsp; / &nbsp; {org.sector.toUpperCase()}</small><h2>{org.name}</h2>
           <p>{label} by quarter · 2023–25</p>
           {quarters.data&&<Trend rows={quarters.data} metric={metric} year={year}/>}
+          {extent&&<p className={extent.part?"coverage part":"coverage"}><b>{extent.part?"Partial coverage":"Full coverage"}</b> {extent.text}</p>}
+          {metric==="contributions"&&now&&(now.pac_reports_without_refund_data>0?<p>Refund totals are missing for {now.pac_reports_without_refund_data} reports.</p>
+            :+(now.pac_refunds_reported??0)>0&&<p>The PAC also reported {usd(now.pac_refunds_reported)} in refunds of earlier contributions. Refunds are not subtracted, because reports do not say which contribution was returned.</p>)}
           {metric==="lobbying"&&org.outside_income&&<p>Outside firms separately reported {usd(org.outside_income)} in income from this client. In-house totals can already include those payments, so the two are never added.</p>}
           <button className="cta" onClick={()=>{F(org.org_id);E(true)}}>Explore connections →</button>
         </article>
@@ -109,6 +139,9 @@ export function Live({meta}:{meta:Meta}){
           <tbody>{records.data.map(r=><tr key={r.id}><td className="date">{r.on_date}</td><td>{r.id}</td><td>{r.detail}</td><td>{usd(r.amount)}</td><td><Link url={r.public_url}/></td></tr>)}</tbody></table>
           {records.data[0].total_records>records.data.length&&<p>Showing {records.data.length} of {records.data[0].total_records} records.</p>}</div>
           :<p>No records for this measure and year.</p>)}
+      </article>
+      <article className="records funding"><small>PROGRAM FUNDING &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Federal accounts behind the awards</h2>
+        {funding.data&&<Accounts data={funding.data} year={year}/>}
       </article></>}
       <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>
         <div className="evidence"><section><h3>Sources</h3>{meta.sources.map(s=><div className="pair" key={s.source}><span>{s.source}</span><span>{s.records} records · {s.last_success.slice(0,10)}</span></div>)}</section>

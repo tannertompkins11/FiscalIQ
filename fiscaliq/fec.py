@@ -48,11 +48,16 @@ def capture(committee_id, cycle, transport):
             require(file_number not in in_scope, "Repeated report")
             in_scope.add(file_number)
             key = f"{committee_id}:{file_number}"
+            refunds, latest = row.get("fed_candidate_contribution_refunds_period"), row.get("most_recent_file_number")
             out.add("fec_report", key, page, dict(
                 report_id=key, committee_id=committee_id, file_number=file_number,
                 report_type=text(row["report_type"]), report_year=int(row["report_year"]),
                 coverage_start=start, coverage_end=end, most_recent=row["most_recent"],
-                contributions_reported=money(row["fed_candidate_committee_contributions_period"])))
+                contributions_reported=money(row["fed_candidate_committee_contributions_period"]),
+                # Line 16: refunds of contributions this committee made. Null means not stated, not zero.
+                refunds_reported=None if refunds is None else money(refunds),
+                amendment_chain=[int(n) for n in row.get("amendment_chain") or []],
+                superseded_by=int(latest) if latest and int(latest) != file_number else None))
         pages = body["pagination"]["pages"]
         require(type(pages) is int, "Invalid page")
         if number >= pages:

@@ -26,6 +26,50 @@ class AwardAction(Projected):
     obligation: Money
 
 
+class WindowEntry(Projected):
+    transaction_id: Text
+
+
+class AwardWindow(Projected):
+    """Everything the source listed for one exact recipient and date range, including nothing."""
+    window_id: Text
+    recipient_uei: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{12}$")]
+    start_date: date
+    end_date: date
+    net_obligation: Money
+    transactions: list[WindowEntry]
+
+
+class FundingLine(Projected):
+    federal_account: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}-[0-9]{4}$")]
+    account_title: Text
+    program_activity_code: Text | None
+    program_activity_name: Text | None
+    fiscal_year: Annotated[int, Field(ge=2017, le=2035)]
+    fiscal_period: Annotated[int, Field(ge=1, le=12)]
+    obligation: Money
+
+
+class AwardFunding(Projected):
+    """Federal account obligations an agency reported against one award. Never tied to one action."""
+    award_id: Text
+    recipient_uei: Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{12}$")]
+    total_obligation: Money
+    account_obligation: Money
+    lines: list[FundingLine]
+
+
+class FederalAccountYear(Projected):
+    """Budgetary resources include balances carried forward, so they are not new budget authority."""
+    account_year_id: Text
+    federal_account: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}-[0-9]{4}$")]
+    fiscal_year: int
+    title: Text
+    agency: Text
+    budgetary_resources: Money
+    obligated: Money
+
+
 class Citation(Projected):
     bill_id: Text
     citation: Text
@@ -68,6 +112,9 @@ class FecReport(Projected):
     coverage_end: date
     most_recent: bool
     contributions_reported: Money
+    refunds_reported: Money | None = None
+    amendment_chain: list[int] = []
+    superseded_by: int | None = None
 
 
 class FecDisbursement(Projected):
@@ -102,6 +149,9 @@ class Bill(Projected):
 # type: (source, model, table, key column, order within a batch)
 TYPES = {
     "award_action": ("USAspending", AwardAction, "award_action", "transaction_id", 0),
+    "award_window": ("USAspending", AwardWindow, "award_window", "window_id", 1),
+    "award_funding": ("USAspending", AwardFunding, "award_funding", "award_id", 0),
+    "federal_account_year": ("USAspending", FederalAccountYear, "federal_account_year", "account_year_id", 0),
     "lda_filing": ("LDA", LdaFiling, "lda_filing", "filing_uuid", 0),
     "fec_committee": ("FEC", FecCommittee, "fec_committee", "committee_id", 0),
     "fec_report": ("FEC", FecReport, "fec_report", "report_id", 1),
@@ -111,6 +161,8 @@ TYPES = {
 # Where the source publishes one profile per period, the later period wins whatever order it arrives in.
 SOURCE_ORDER = {"fec_committee": "cycle"}
 CHILDREN = {
+    "award_window": {"transactions": ("award_window_action", lambda v: v.model_dump())},
+    "award_funding": {"lines": ("award_funding_line", lambda v: v.model_dump())},
     "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
                    "citations": ("lda_bill_citation", lambda v: v.model_dump())},
     "bill": {"committees": ("legislation_committee", lambda v: v.model_dump())},

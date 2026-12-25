@@ -1,5 +1,5 @@
 """Independent pandas recomputation of the SQL totals, and a reproducible analytic export."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -21,6 +21,75 @@ def _cents(series):
     return pd.Series([int(v * 100) for v in series], index=series.index, dtype=object)
 
 
+def _contested(conn):
+    """Accepted evidence that a different, unorderable observation contradicts."""
+    return {r["id"] for r in conn.execute("""SELECT p.id, p.source_version, p.last_seen_at, e.basis,
+        e.source_version AS version, e.seen_at FROM revision_event e JOIN provenance p ON p.id=e.previous WHERE e.outcome='conflict'""")
+            if (r["version"] == r["source_version"] if r["basis"] == "source_version" else r["seen_at"] == r["last_seen_at"])}
+
+
+def _actions(conn, contested):
+    """Contract actions, without those a later complete listing of the same recipient and dates omits."""
+    actions = _frame(conn, """SELECT a.evidence, transaction_id, award_id, recipient_uei, action_date, obligation, last_seen_at
+        FROM award_action a JOIN provenance p ON p.id=a.evidence""")
+    windows = {}
+    for w in conn.execute("""SELECT w.*, p.last_seen_at, array(SELECT transaction_id FROM award_window_action l
+            WHERE l.window_id=w.window_id) AS listed FROM award_window w JOIN provenance p ON p.id=w.evidence"""):
+        windows.setdefault(w["recipient_uei"], []).append((w["start_date"], w["end_date"], w["last_seen_at"], set(w["listed"])))
+    keep = [a.evidence not in contested and not any(
+        start <= a.action_date <= end and seen > a.last_seen_at and a.transaction_id not in listed
+        for start, end, seen, listed in windows.get(a.recipient_uei, ())) for a in actions.itertuples()]
+    return actions[pd.Series(keep, index=actions.index, dtype=bool)]
+
+
+def _current_reports(conn, contested, held):
+    """Reports that no other loaded report supersedes or overlaps."""
+    rows = conn.execute("SELECT * FROM fec_report").fetchall()
+    replaced = {(r["committee_id"], n) for r in rows for n in r["amendment_chain"] if n != r["file_number"]}
+    rows = [r for r in rows if r["most_recent"] and r["superseded_by"] in (None, r["file_number"])
+            and (r["committee_id"], r["file_number"]) not in replaced]
+    clear = [r for r in rows if r["evidence"] not in contested and (r["committee_id"], r["file_number"]) not in held
+             and not any(o is not r and o["committee_id"] == r["committee_id"] and o["coverage_start"] <= r["coverage_end"]
+                         and r["coverage_start"] <= o["coverage_end"] for o in rows)]
+    return pd.DataFrame([(r["committee_id"], r["file_number"], r["contributions_reported"]) for r in clear],
+                        columns=["committee_id", "file_number", "contributions_reported"])
+
+
+def funding(conn):
+    """Account obligations in cents by organization, fiscal year and account, without the SQL views."""
+    contested = _contested(conn)
+    maps = conn.execute("""SELECT identifier, org_id, lower(period) AS first, coalesce(upper(period), date '9999-01-01') AS stop
+        FROM approved_mapping WHERE scheme='uei'""").fetchall()
+
+    def owner(uei, day):
+        return next((m["org_id"] for m in maps if m["identifier"] == uei and m["first"] <= day < m["stop"]), None)
+
+    held = {(a.award_id, owner(a.recipient_uei, a.action_date)) for a in _actions(conn, contested).itertuples()}
+    lines, totals = {}, {}
+    for row in conn.execute("SELECT * FROM award_funding_line"):
+        lines.setdefault(row["award_id"], []).append(row)
+    for award in conn.execute("SELECT * FROM award_funding").fetchall():
+        rows = lines.get(award["award_id"], [])
+        if award["evidence"] in contested or sum(int(r["obligation"] * 100) for r in rows) != int(award["account_obligation"] * 100):
+            continue
+        for r in rows:
+            month = r["fiscal_period"] + 9  # Period 1 is October of the previous calendar year.
+            end = date(r["fiscal_year"] - 1 + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+            org = owner(award["recipient_uei"], end)
+            if org and (r["award_id"], org) in held:
+                key = org, r["fiscal_year"], r["federal_account"]
+                totals[key] = totals.get(key, 0) + int(r["obligation"] * 100)
+    return totals
+
+
+def funding_differences(conn):
+    """Organization, fiscal year and account totals where the two calculations disagree."""
+    sql = {(r["org_id"], r["fiscal_year"], r["federal_account"]): int(r["n"] * 100) for r in conn.execute(
+        "SELECT org_id, fiscal_year, federal_account, sum(obligation) AS n FROM organization_funding GROUP BY 1, 2, 3")}
+    other = funding(conn)
+    return [(*key, sql.get(key), other.get(key)) for key in sorted(sql.keys() | other.keys()) if sql.get(key) != other.get(key)]
+
+
 def panel(conn):
     """Organization-year totals in cents, rebuilt from source tables without the reporting views."""
     maps = _frame(conn, """SELECT scheme, identifier, org_id, lower(period) AS first,
@@ -31,22 +100,25 @@ def panel(conn):
         joined = joined[(joined[when] >= joined["first"]) & (joined[when] < joined["stop"])]
         return joined.assign(year=joined[when].map(lambda d: d.year))
 
-    actions = _frame(conn, "SELECT recipient_uei, action_date, obligation FROM award_action")
+    contested = _contested(conn)
+    actions = _actions(conn, contested)
     actions = attach(actions, "uei", "recipient_uei", "action_date").assign(measure="obligations", value=lambda d: _cents(d.obligation))
 
-    filings = _frame(conn, """SELECT filing_uuid, registrant_id, client_id, filing_year, quarter, quarter_end, amendment,
+    filings = _frame(conn, """SELECT evidence, filing_uuid, registrant_id, client_id, filing_year, quarter, quarter_end, amendment,
         posted_at, amount_kind, amount FROM lda_filing""")
     lineage = ["registrant_id", "client_id", "filing_year", "quarter"]
     filings["originals"] = (~filings.amendment.astype(bool)).groupby([filings[c] for c in lineage]).transform("sum")
     latest = filings.sort_values(["posted_at", "filing_uuid"]).groupby(lineage, as_index=False).tail(1)
     latest = latest[(latest.amendment.astype(bool) | (latest.originals <= 1)) & latest.amount.notna()]
+    latest = latest[~latest.evidence.isin(contested)]
     lobbying = attach(latest, "lda_client", "client_id", "quarter_end")
     lobbying = lobbying.assign(value=_cents(lobbying.amount), measure=lobbying.amount_kind.map(
         {"in_house_expense": "lobbying", "outside_income": "outside_income"}))
 
-    giving = _frame(conn, "SELECT committee_id, file_number, paid_on, amount, memo FROM fec_disbursement")
-    current = _frame(conn, "SELECT committee_id, file_number, contributions_reported FROM fec_report WHERE most_recent")
+    giving = _frame(conn, "SELECT evidence, committee_id, file_number, paid_on, amount, memo FROM fec_disbursement")
     keys = ["committee_id", "file_number"]
+    held = set(map(tuple, giving[giving.evidence.isin(contested)][keys].values))
+    current = _current_reports(conn, contested, held)
     giving = giving[~giving.memo.astype(bool)].merge(current, on=keys, validate="many_to_one")
     itemized = giving.groupby(keys)["amount"].transform("sum")
     giving = giving[itemized == giving.contributions_reported]
@@ -62,7 +134,7 @@ def differences(conn):
     sql = _frame(conn, "SELECT org_id, year, obligations, lobbying, outside_income, contributions FROM organization_year")
     left = sql.melt(["org_id", "year"], MEASURES, "measure", "sql").dropna()
     left["sql"] = _cents(left["sql"])
-    right = panel(conn).stack().rename("pandas").reset_index()
+    right = panel(conn).stack().dropna().rename("pandas").reset_index()
     both = left.merge(right, how="outer", on=["org_id", "year", "measure"])
     return both[both["sql"].isna() | both["pandas"].isna() | (both["sql"] != both["pandas"])]
 
@@ -72,7 +144,7 @@ def export(conn, directory):
     directory = Path(directory).resolve()
     if directory.is_relative_to(db.SQL.parent):
         raise ValueError("Export outside the repository")
-    if len(differences(conn)):
+    if len(differences(conn)) or funding_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")
