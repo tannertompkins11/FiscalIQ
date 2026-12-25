@@ -29,5 +29,6 @@ def capture(bill_ids, transport):
             bill_id=bill_id, title=text(bill["title"]), introduced=text(bill["introducedDate"]),
             policy_area=(bill.get("policyArea") or {}).get("name"), law_number=laws[0] if laws else None,
             latest_action_on=latest.get("actionDate"), latest_action=latest.get("text"),
-            committees=sorted(committees.values(), key=lambda c: c["system_code"])))
+            committees=sorted(committees.values(), key=lambda c: c["system_code"])),
+            version=bill.get("updateDateIncludingText") or bill.get("updateDate"))
     return out.result()

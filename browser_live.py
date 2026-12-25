@@ -18,8 +18,15 @@ with sync_playwright() as p:
     page.locator(".records tbody tr").first.wait_for()
     page.locator(".quarters .bar").first.wait_for()
     assert page.locator(".quarters .bar").count() == 12
+    # Program funding stays apart from calendar-year totals, and a capture gap is stated next to the number.
+    page.locator(".funding tbody tr").first.wait_for()
+    assert "does not say which contract action" in page.locator(".funding").inner_text()
+    page.get_by_text("Full coverage").wait_for()
+    page.locator(".rank", has_text="Arcwell Union").click()
+    page.get_by_text("Complete award listings cover 273 of 365 days.").wait_for()
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/overview.png", full_page=True)
+    page.locator(".rank", has_text="Meridian Vale").click()
     page.get_by_label("Calendar year").select_option("2024")
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
@@ -27,9 +34,14 @@ with sync_playwright() as p:
     page.locator(".node", has_text="Simulated Defense Act").press("Enter")
     page.locator(".node", has_text="EVERFIELD NORTH").first.wait_for()
     assert page.locator(".node").count() > count
+    page.locator(".node", has_text="Contract award").first.press("Enter")
+    page.locator(".node", has_text="Federal account").first.wait_for()
+    page.locator('.edge[aria-label*="was funded by"]').first.press("Enter")
+    page.get_by_text("The source does not say which contract action it funded.").first.wait_for()
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/funding.png", full_page=True)
     page.locator(".edge.inferred").first.press("Enter")
-    page.locator(".proof tbody tr").first.wait_for()
-    assert "The Congress is assumed" in page.locator(".proof").inner_text()
+    page.locator(".proof", has_text="The Congress is assumed").wait_for()
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/explorer.png", full_page=True)
     page.set_viewport_size({"width": 375, "height": 812})

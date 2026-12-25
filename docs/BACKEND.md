@@ -31,6 +31,8 @@ python -m fiscaliq add-organization ID "Name" Technology --alias "Other name"
 python -m fiscaliq propose
 python -m fiscaliq queue
 python -m fiscaliq approve SCHEME IDENTIFIER ID --relation same_entity --from 2023-01-01 --reviewer "Full Name" --evidence-url https://... --rationale "..."
+python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence   # after approval
+python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
 python -m fiscaliq reconcile
 ```
 
@@ -44,20 +46,21 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 
 **A database is synthetic or production for life.** The kind is set at creation. A trigger accepts only `example.invalid` URLs in a synthetic database and only official hosts in a production one.
 
-**Loading is all or nothing.** Each capture is one transaction, serialized per source. Every observed revision stays in `provenance` with its projection and payload hash. `revision_event` records what was accepted. An older capture loaded late is kept as history but does not replace newer data. FEC publishes one committee profile per two-year cycle, so the later cycle wins in any load order. Failed runs leave a run record and nothing else.
+**Loading is all or nothing.** Each capture is one transaction, serialized per source. Every observed revision stays in `provenance` with its projection and payload hash. `revision_event` records what was accepted. Order comes from the source's own version where it publishes one (Congress.gov update time, FEC amendment chains), and from retrieval time otherwise. `revision_event.basis` records which. An older version is kept as history but does not replace newer data, even if it was retrieved later. If two different contents cannot be ordered, the record is contested and leaves every total until newer evidence settles it. FEC publishes one committee profile per two-year cycle, so the later cycle wins in any load order. Failed runs leave a run record and nothing else.
 
 **Reviews are an append-only log.** Database constraints block two owners for one recipient or lobbying client at the same time. A PAC may be connected to several organizations, and cross-organization totals count it once. Name proposals carry a similarity score, which is not a probability.
 
-**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ.
+**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding has its own second calculation.
 
 ## Measurement rules
 
 | Source | Rule |
 |---|---|
 | LDA | The latest amendment replaces earlier reports for the same registrant, client and quarter. Several originals with no later amendment are ambiguous and excluded. In-house expenses and outside-firm income are never added, because in-house totals can include payments to firms. |
-| FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
+| FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Two current reports covering the same day are both excluded. Refunds (line 16) are shown beside the total and never subtracted, because the report does not say which contribution was returned. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
-| USAspending | Signed actions by action date, from the existing pilot capture. |
+| USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
+| USAspending funding | Account obligations per award, summed by account, program activity and fiscal period. Lines must equal the account total stated on the award. Rows have no identifier and real rows can be identical, so they are added and never deduplicated. Outlays are discarded because they are running totals. |
 
 Lobbyist names, filing descriptions, payee names and individual payees are dropped before anything is written.
 
@@ -73,10 +76,12 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Live checks so far are small. See the results below. No live record is approved, published or stored in this repository.
 - Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
-- Records deleted at the source are not detected. A capture proves what was seen, not what is missing.
+- Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
+- An award's funding hash covers its detail page. The funding page hashes stay in the capture file, as with bill committees.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
-- USAspending capture still covers one agency day at a time. Program funding has no source yet, so no path links a bill to an award.
+- No loaded source links a bill to a federal account, so no path runs from a bill to an award. Budgetary resources include balances carried forward and are not labeled budget authority. The baseline `program_funding` table stays empty.
+- Account data is reported per award. It never identifies a contract action. Fiscal-year funding and calendar-year obligations describe the same commitments, so never add them.
 - The API has no authentication and binds to this machine only.
 
 ## Live check, 24 December 2026
@@ -92,3 +97,16 @@ The initial connector run was reported privately across all four sources. The la
 | USAspending | 2 candidates from the existing one-day capture. |
 
 Loading the same files again changed nothing. The first FEC run exposed committee profiles switching between cycles, which is now fixed and covered by a test.
+
+## Live check, 25 December 2026
+
+Private captures, loaded into a disposable production-kind database. No mapping was approved and no record or identifier is in this repository.
+
+| Check | Result |
+|---|---|
+| FEC lineage | One PAC, 2023-2024: 29 report versions, 24 current, 5 superseded, with one chain of three versions. All 24 current reports match their itemized contributions exactly, including reports with negative (voided) entries. Line 16 refunds appear on several reports. |
+| Recipient windows | Two UEIs, one month each. Search and award histories agreed for every award. Reloading changed nothing. |
+| Account funding | 7 of 8 awards match the stated account total. For the eighth, the source's own lines and stated total disagree, so it is excluded. |
+| Congress.gov | Both bills carried an update time. |
+
+A busy recipient needs about two requests per award. One month for one recipient took 105 requests and nearly four minutes.

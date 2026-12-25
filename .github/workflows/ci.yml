@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, claude-development, gpt-development]
+    branches: [main, claude-development, gpt-development, "claude/**", "ccr-*"]
   pull_request:
 permissions:
   contents: read

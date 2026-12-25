@@ -15,6 +15,7 @@ HOSTS = {
     "lda.gov": ("Authorization", "Token ", "LDA_API_KEY", 4.1),  # 15 per minute without a key
     "api.open.fec.gov": ("X-Api-Key", "", "FEC_API_KEY", 0.5),
     "api.congress.gov": ("X-Api-Key", "", "CONGRESS_API_KEY", 0.8),
+    "api.usaspending.gov": (None, "", None, 0.2),  # No key exists for this API.
 }
 
 
@@ -33,19 +34,22 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class HttpTransport:
-    """GET allowlisted hosts. Keys travel in headers, never in URLs, logs or errors."""
+    """Read allowlisted hosts. A body is sent as a JSON POST query. Keys travel in headers, never in URLs, logs or errors."""
 
     def __init__(self, attempts=4, sleep=time.sleep, clock=time.monotonic, opener=None):
         self.attempts, self.sleep, self.clock = attempts, sleep, clock
         self.open = opener or build_opener(_NoRedirect).open
         self.last = {}
 
-    def __call__(self, url):
+    def __call__(self, url, body=None):
         parts = urlsplit(url)
         require(parts.scheme == "https" and parts.netloc in HOSTS, "Host is not an allowlisted source")
         header, prefix, variable, interval = HOSTS[parts.netloc]
         headers = {"Accept": "application/json", "User-Agent": "FiscalIQ-research"}
-        if key := os.environ.get(variable):
+        data = None if body is None else json.dumps(body).encode()
+        if data:
+            headers["Content-Type"] = "application/json"
+        if key := variable and os.environ.get(variable):
             headers[header] = prefix + key
         for attempt in range(1, self.attempts + 1):
             wait = self.last.get(parts.netloc, -interval) + interval - self.clock()
@@ -53,7 +57,7 @@ class HttpTransport:
                 self.sleep(wait)
             self.last[parts.netloc] = self.clock()
             try:
-                with self.open(Request(url, headers=headers), timeout=30) as response:
+                with self.open(Request(url, data=data, headers=headers), timeout=30) as response:
                     return response.read(MAX_BYTES + 1)
             except HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == self.attempts:
@@ -78,7 +82,14 @@ class Capture:
     def get(self, base, params=()):
         params = list(params.items()) if isinstance(params, dict) else list(params)
         url = base + ("?" + urlencode(params) if params else "")
-        raw = self.transport(url)
+        return self._read(url)
+
+    def post(self, url, query):
+        """A read-only search whose parameters travel in the body. The body is kept as provenance."""
+        return self._read(url, query)
+
+    def _read(self, url, query=None):
+        raw = self.transport(url) if query is None else self.transport(url, query)
         require(len(raw) <= MAX_BYTES, "Response too large")
         try:
             body = json.loads(raw, parse_float=Decimal)
@@ -86,11 +97,14 @@ class Capture:
             raise SourceError("Response is not JSON") from None
         require(isinstance(body, dict), "Expected a response object")
         self.pages.append(dict(public_url=url, retrieved_at=datetime.now(timezone.utc).isoformat(),
-                               payload_sha256=sha256(raw).hexdigest()))
+                               payload_sha256=sha256(raw).hexdigest(),
+                               **({} if query is None else dict(request=query))))
         return body, len(self.pages) - 1
 
-    def add(self, kind, native_id, page, fields):
-        self.records.append(dict(type=kind, native_id=native_id, page=page, fields=fields))
+    def add(self, kind, native_id, page, fields, version=None):
+        """`version` is the source's own update time for this record, where it publishes one."""
+        self.records.append(dict(type=kind, native_id=native_id, page=page, fields=fields,
+                                 **({"source_version": version} if version else {})))
 
     def skip(self, reason):
         self.excluded[reason] = self.excluded.get(reason, 0) + 1

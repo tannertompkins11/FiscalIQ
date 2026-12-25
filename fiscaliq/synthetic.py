@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import usaspending
 from pipeline import ORGS, generate
 
-from . import congress, db, entities, fec, ingest, lda
+from . import congress, db, entities, fec, ingest, lda, spending
 
 REVIEWER = "Fictional Reviewer"
 AGENCIES = ["Fictional Department A", "Fictional Department B", "Fictional Department C"]
@@ -67,6 +67,55 @@ def _actions(n, year):
     net = ROWS[ORGS[n - 1][0], year]["obligations"]
     first, second = net * 7 // 10, net // 2
     return [first, second, net - first - second]
+
+
+def _funding(n, year):
+    """Two real-world quirks: activity is sometimes missing, and one award's lines do not add up."""
+    first, second, third = _actions(n, year)
+    account = f"999-{n % 3 + 1:04}"
+    rows = [(year, 5, first, "0001", "SIMULATED RESEARCH"), (year, 9, second, "0002", "SIMULATED OPERATIONS"),
+            (year + 1, 2, third, None, None)]
+    if (n, year) == (4, 2023):
+        rows.pop()
+    return [dict(transaction_obligated_amount=amount, gross_outlay_amount=None, federal_account=account,
+                 account_title=f"Simulated Account {n % 3 + 1}", program_activity_code=code, program_activity_name=name,
+                 reporting_fiscal_year=fy, reporting_fiscal_month=period) for fy, period, amount, code, name in rows] + [
+        dict(transaction_obligated_amount=None, gross_outlay_amount=5, federal_account=account, account_title="Simulated",
+             program_activity_code=None, program_activity_name=None, reporting_fiscal_year=year, reporting_fiscal_month=9)]
+
+
+def _awards(url, body=None):
+    """The recipient-window, award-detail, account-funding and federal-account endpoints."""
+    if url == usaspending.SEARCH:
+        n, span = int(body["filters"]["recipient_search_text"][0][-5:]), body["filters"]["time_period"][0]
+        year = int(span["start_date"][:4])
+        rows = [{"generated_internal_id": f"CONT_AWD_SIM_{n}_{year}", "Action Date": str(date(year, *day)), "Mod": f"P{k}",
+                 "Recipient UEI": uei(n), "Transaction Amount": _actions(n, year)[k], "Awarding Agency": AGENCIES[n % 3]}
+                for k, day in enumerate(DAYS) if span["start_date"] <= str(date(year, *day)) <= span["end_date"]]
+    elif url == usaspending.HISTORY:
+        body = json.loads(_spending(url, body))
+        body["results"].reverse()  # Newest first, as requested.
+        return json.dumps(body).encode()
+    elif url == spending.FUNDING:
+        rows = _funding(*map(int, body["award_id"].split("_")[-2:]))
+    elif "/federal_accounts/" in url:
+        code, year = urlsplit(url).path.split("/")[-2], int(parse_qs(urlsplit(url).query)["fiscal_year"][0])
+        k = int(code[-1])
+        parts = [dict(budgetary_resources_amount=k * 2_000_000_000, obligated_amount=k * 1_500_000_000),
+                 dict(budgetary_resources_amount=500_000_000, obligated_amount=250_000_000)]
+        return json.dumps(dict(federal_account_code=code, fiscal_year=str(year), account_title=f"Simulated Account {k}",
+                               parent_agency_name=AGENCIES[k - 1], children=parts,
+                               total_budgetary_resources=sum(p["budgetary_resources_amount"] for p in parts),
+                               total_obligated_amount=sum(p["obligated_amount"] for p in parts))).encode()
+    else:
+        award = urlsplit(url).path.split("/")[-2]
+        n, year = map(int, award.split("_")[-2:])
+        # The second fictional award began before account reporting did, so part of it has no account.
+        total = sum(_actions(n, year))
+        return json.dumps(dict(generated_unique_award_id=award, total_account_obligation=total,
+                               total_obligation=total + (1_000_000 if n == 2 else 0),
+                               recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
+    return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False))).encode()
 
 
 def _filings(year):
@@ -135,7 +184,10 @@ def _fec_rows(n, cycle):
                 reports.append(dict(committee_id=pac(n), file_number=file_number, report_type=f"M{half}", report_year=year,
                                     coverage_start_date=f"{year}-{'01-01' if half == 1 else '07-01'}T00:00:00",
                                     coverage_end_date=f"{year}-{'06-30' if half == 1 else '12-31'}T00:00:00",
-                                    most_recent=current, fed_candidate_committee_contributions_period=value + stray))
+                                    most_recent=current, fed_candidate_committee_contributions_period=value + stray,
+                                    fed_candidate_contribution_refunds_period=250 if n == 1 and half == 2 else 0,
+                                    amendment_chain=[number + 50_000, number] if (year, half) == (2024, 1) and current else [file_number],
+                                    most_recent_file_number=number))
                 base = dict(committee_id=pac(n), line_number="23", file_number=file_number, entity_type="CCM",
                             recipient_committee_id=_recipient((n + half) % 4 + 1, cycle)["committee_id"],
                             recipient_committee=_recipient((n + half) % 4 + 1, cycle), candidate_id=None,
@@ -172,7 +224,8 @@ def _congress(url):
         title = f"Simulated {SECTORS[k - 1]} Act" if kind == "hr" else "Simulated Appropriations Act"
         year = 2023 if cong == "118" else 2025
         body = dict(bill=dict(congress=int(cong), type=kind.upper(), number=number, title=title,
-                              introducedDate=f"{year}-02-03", policyArea=dict(name="Simulated policy area"),
+                              introducedDate=f"{year}-02-03",
+                              updateDateIncludingText=f"{year}-06-01T00:00:00Z", policyArea=dict(name="Simulated policy area"),
                               laws=[dict(type="Simulated Law", number=f"{cong}-9901")] if kind == "s" else [],
                               latestAction=dict(actionDate=f"{year}-05-20", text="Simulated action.")))
     return json.dumps(body).encode()
@@ -195,6 +248,15 @@ def captures():
             yield _mark(batch)
         for name, *_ in ORGS:
             yield _mark(lda.capture(name, year, _lda))
+    for year in (2023, 2024, 2025):
+        for n in range(1, len(ORGS) + 2):
+            for quarter in range(4):
+                if (n, year, quarter) == (2, 2025, 3):
+                    continue  # A deliberate gap, so the demo shows partial coverage.
+                start = date(year, quarter * 3 + 1, 1)
+                stop = date(year + quarter // 3, (quarter * 3 + 3) % 12 + 1, 1) - timedelta(days=1)
+                yield _mark(spending.capture_window(uei(n), start, stop, _awards))
+        yield _mark(spending.capture_funding([f"CONT_AWD_SIM_{n}_{year}" for n in range(1, len(ORGS) + 2)], _awards))
     for n in range(1, len(ORGS) + 2):
         for cycle in (2024, 2026):
             yield _mark(fec.capture(pac(n), cycle, _fec))

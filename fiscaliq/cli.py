@@ -1,11 +1,11 @@
 """Operator commands. Run `python -m fiscaliq --help`."""
 import argparse
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import sys
 
-from . import congress, db, entities, fec, ingest, lda
+from . import congress, db, entities, fec, ingest, lda, spending
 from .transport import HttpTransport
 
 
@@ -40,6 +40,10 @@ def main(argv=None):
     p.add_argument("committee_id"), p.add_argument("cycle", type=int), p.add_argument("directory")
     p = sub.add_parser("capture-congress", help="bills such as 118-hr-1, or those cited by approved clients")
     p.add_argument("directory"), p.add_argument("bills", nargs="*")
+    p = sub.add_parser("capture-awards", help="every contract action for one approved UEI, at most 92 days at a time")
+    p.add_argument("uei"), p.add_argument("start", type=date.fromisoformat), p.add_argument("end", type=date.fromisoformat), p.add_argument("directory")
+    p = sub.add_parser("capture-funding", help="federal accounts behind given awards, or behind approved awards without any")
+    p.add_argument("directory"), p.add_argument("awards", nargs="*")
     p = sub.add_parser("ingest", help="load a staging file")
     p.add_argument("file", type=Path)
     p = sub.add_parser("add-organization")
@@ -85,6 +89,24 @@ def main(argv=None):
         if not bills:
             raise SystemExit("No cited bills are waiting")
         _write(congress.capture(bills, HttpTransport()), args.directory, f"congress-{date.today()}-{len(bills)}")
+    elif args.command == "capture-awards":
+        with db.connect(read_only=True) as conn:
+            approved = conn.execute("""SELECT 1 FROM approved_mapping WHERE scheme='uei' AND identifier=%s
+                AND period @> daterange(%s, %s, '[]')""", (args.uei, args.start, args.end)).fetchone()
+        if not approved:
+            raise SystemExit("This UEI has no approved mapping for the whole window")
+        _write(spending.capture_window(args.uei, args.start, args.end, HttpTransport()), args.directory,
+               f"awards-{args.uei}-{args.start}-{args.end}")
+    elif args.command == "capture-funding":
+        awards = args.awards
+        if not awards:
+            with db.connect(read_only=True) as conn:
+                awards = [r["award_id"] for r in conn.execute("""SELECT DISTINCT award_id FROM contract_action c WHERE NOT EXISTS (
+                    SELECT 1 FROM award_funding f WHERE f.award_id=c.award_id) ORDER BY 1 LIMIT 50""")]
+        if not awards:
+            raise SystemExit("No approved awards are waiting")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        _write(spending.capture_funding(awards, HttpTransport()), args.directory, f"funding-{stamp}-{len(awards)}")
     elif args.command == "ingest":
         sample = json.loads(args.file.read_text(encoding="utf-8"))
         print(ingest.load(ingest.from_usaspending(sample) if "candidates" in sample else sample))
@@ -98,8 +120,12 @@ def main(argv=None):
                 print(reconcile.export(conn, args.directory))
             else:
                 diff = reconcile.differences(conn)
-                print("Reconciled" if diff.empty else diff.to_string(index=False))
-                return int(not diff.empty)
+                accounts = reconcile.funding_differences(conn)
+                if diff.empty and not accounts:
+                    print("Reconciled")
+                    return 0
+                print(diff.to_string(index=False) if len(diff) else "", *accounts, sep="\n")
+                return 1
     else:
         with db.connect() as conn:
             if args.command == "add-organization":

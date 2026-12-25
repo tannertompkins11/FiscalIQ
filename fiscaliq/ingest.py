@@ -10,7 +10,7 @@ from . import db
 from .records import CHILDREN, SOURCE_ORDER, TYPES, revision
 from .transport import require
 
-COUNTS = {"inserted": 0, "revised": 0, "unchanged": 0, "stale": 0}
+COUNTS = {"inserted": 0, "revised": 0, "unchanged": 0, "stale": 0, "conflict": 0}
 
 
 def from_usaspending(sample):
@@ -41,12 +41,15 @@ def _validate(capture):
         page = capture["pages"][item["page"]]
         when = datetime.fromisoformat(page["retrieved_at"])
         require(when.tzinfo is not None, "Retrieval time needs a zone")
+        version = item.get("source_version")
+        version = datetime.fromisoformat(version) if version else None
+        require(version is None or version.tzinfo is not None, "Source version needs a zone")
         identity, digest = (item["type"], item["native_id"]), revision(record)
         if identity in batch:
             require(batch[identity]["revision"] == digest, "Conflicting revisions in one batch")
             continue
         batch[identity] = dict(type=item["type"], source=source, native_id=item["native_id"],
-                               record=record, revision=digest, page=page, when=when)
+                               record=record, revision=digest, page=page, when=when, version=version)
     return sorted(batch.values(), key=lambda b: TYPES[b["type"]][4])
 
 
@@ -65,7 +68,7 @@ def load(capture, dsn=None):
             for item in batch:
                 counts[_apply(conn, run, item)] += 1
             conn.execute("""UPDATE ingest_run SET status='succeeded', finished_at=clock_timestamp(),
-                inserted=%(inserted)s, revised=%(revised)s, unchanged=%(unchanged)s, stale=%(stale)s,
+                inserted=%(inserted)s, revised=%(revised)s, unchanged=%(unchanged)s, stale=%(stale)s, conflict=%(conflict)s,
                 excluded=%(excluded)s WHERE id=%(run)s""",
                          {**counts, "excluded": Jsonb(capture["excluded"]), "run": run})
         return dict(counts, run=run)
@@ -79,18 +82,21 @@ def load(capture, dsn=None):
 def _apply(conn, run, item):
     kind, native = item["type"], item["native_id"]
     _, _, table, key, _ = TYPES[kind]
-    current = conn.execute(sql.SQL("""SELECT p.id, p.projection, p.last_seen_at FROM {} t
+    current = conn.execute(sql.SQL("""SELECT p.id, p.projection, p.last_seen_at, p.source_version FROM {} t
         JOIN provenance p ON p.id = t.evidence WHERE t.{} = %s FOR UPDATE OF t""").format(
         sql.Identifier(table), sql.Identifier(key)), (native,)).fetchone()
     # A revision may return after being superseded, so its provenance row can already exist.
     row = conn.execute("""INSERT INTO provenance(source, record_type, native_id, revision, public_url,
-          retrieved_at, last_seen_at, payload_sha256, run_id, projection)
-        VALUES (%(source)s, %(type)s, %(native)s, %(revision)s, %(url)s, %(when)s, %(when)s, %(sha)s, %(run)s, %(projection)s)
+          retrieved_at, last_seen_at, payload_sha256, run_id, projection, source_version, request)
+        VALUES (%(source)s, %(type)s, %(native)s, %(revision)s, %(url)s, %(when)s, %(when)s, %(sha)s, %(run)s, %(projection)s,
+          %(version)s, %(request)s)
         ON CONFLICT (source, record_type, native_id, revision)
-        DO UPDATE SET last_seen_at = greatest(provenance.last_seen_at, excluded.last_seen_at)
+        DO UPDATE SET last_seen_at = greatest(provenance.last_seen_at, excluded.last_seen_at),
+          source_version = greatest(provenance.source_version, excluded.source_version)
         RETURNING id, (xmax = 0) AS created""", dict(source=item["source"], type=kind, native=native, revision=item["revision"],
                               url=item["page"]["public_url"], when=item["when"],
-                              sha=item["page"]["payload_sha256"], run=run,
+                              sha=item["page"]["payload_sha256"], run=run, version=item["version"],
+                              request=Jsonb(item["page"]["request"]) if item["page"].get("request") else None,
                               projection=Jsonb(item["record"].model_dump(mode="json")))).fetchone()
     observed = row["id"]
     if current and current["id"] == observed:
@@ -99,17 +105,29 @@ def _apply(conn, run, item):
     ahead = getattr(item["record"], field) - current["projection"][field] if field and current else 0
     if ahead < 0 and not row["created"]:
         return "unchanged"  # Seen before, and still describes an earlier period.
-    if current is None:
-        outcome = "inserted"
-    elif ahead < 0 or ahead == 0 and item["when"] <= current["last_seen_at"]:
-        outcome = "stale"  # Older information loaded late is kept as history but not accepted.
-    else:
-        outcome = "revised"
-    conn.execute("INSERT INTO revision_event(run_id, previous, observed, outcome) VALUES (%s, %s, %s, %s)",
-                 (run, current and current["id"], observed, outcome))
-    if outcome != "stale":
+    outcome, basis = ("inserted", "first") if current is None else _order(item, current, ahead)
+    conn.execute("""INSERT INTO revision_event(run_id, previous, observed, outcome, basis, source_version, seen_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                 (run, current and current["id"], observed, outcome, basis, item["version"], item["when"]))
+    if outcome in ("inserted", "revised"):
         _write(conn, kind, native, item["record"], observed)
     return outcome
+
+
+def _order(item, current, ahead):
+    """Decide between two different contents for one record, and say what the decision rests on.
+
+    The source's own version beats retrieval time. When neither can order the two, the result is a
+    conflict: the accepted row stays, and reporting views hold it out until newer evidence arrives.
+    """
+    if ahead:
+        return ("revised" if ahead > 0 else "stale"), "source_period"
+    new, old, basis = item["version"], current["source_version"], "source_version"
+    if old and not new:
+        return "stale", basis  # Nothing shows that an unversioned copy is newer.
+    if not old:
+        new, old, basis = item["when"], current["last_seen_at"], "retrieval"
+    return ("conflict" if new == old else "revised" if new > old else "stale"), basis
 
 
 def _write(conn, kind, native, record, evidence):
@@ -132,6 +150,7 @@ def _write(conn, kind, native, record, evidence):
                 sql.Identifier(child), sql.SQL(",").join(map(sql.Identifier, row)),
                 sql.SQL(",").join(sql.Placeholder() * len(row))), list(row.values()))
     entity = {"award_action": ("uei", values.get("recipient_uei"), None),
+              "award_window": ("uei", values.get("recipient_uei"), None),
               "lda_filing": ("lda_client", values.get("client_id"), name),
               "fec_committee": ("fec_committee", native, values.get("name"))}.get(kind)
     if entity:

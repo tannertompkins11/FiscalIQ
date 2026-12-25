@@ -9,9 +9,10 @@ type Proof = {basis:string,on_date:string|null,amount:string|null,rationale:stri
   native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null}
 
 const types:Record<string,string> = {organization:"Organization",recipient:"Contract recipient",lda_client:"Lobbying client",committee:"Political committee",
-  agency:"Awarding agency",issue:"Lobbying issue",bill:"Bill",congressional_committee:"Congressional committee"}
+  agency:"Awarding agency",issue:"Lobbying issue",bill:"Bill",congressional_committee:"Congressional committee",award:"Contract award",federal_account:"Federal account"}
 const kinds:Record<string,string> = {same_entity:"is the same entity as",subsidiary:"owns",connected_pac:"is connected to",contract_obligation:"received obligations from",
-  reported_issue:"reported lobbying on",cited_bill:"lobbying reports cite",referred_to:"was referred to",pac_contribution:"contributed to"}
+  reported_issue:"reported lobbying on",cited_bill:"lobbying reports cite",referred_to:"was referred to",pac_contribution:"contributed to",
+  holds_award:"holds",account_funding:"was funded by"}
 const W=178,H=46,COL=286,ROW=58
 const nodeKey=(type:string,id:string)=>type+"|"+id
 const src=(e:Edge)=>nodeKey(e.src_type,e.src_id),dst=(e:Edge)=>nodeKey(e.dst_type,e.dst_id)

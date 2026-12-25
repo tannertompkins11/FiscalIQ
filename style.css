@@ -115,3 +115,6 @@ summary{cursor:pointer;color:#076863;font-size:14px}
 .link{color:#076863;text-decoration:underline}
 .date,.pair b{white-space:nowrap}
 .explorer{margin-bottom:16px}
+.coverage{font-size:13px;color:#536979}
+.coverage b{color:#126d69}
+.coverage.part b{color:#805409}
