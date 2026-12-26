@@ -57,8 +57,8 @@ def _current_reports(conn, contested, held):
                         columns=["committee_id", "file_number", "contributions_reported"])
 
 
-def funding(conn):
-    """Account obligations in cents by organization, fiscal year and account, without the SQL views."""
+def _funding_rows(conn):
+    """Usable funding lines with their owner, without the SQL views."""
     contested = _contested(conn)
     maps = conn.execute("""SELECT identifier, org_id, lower(period) AS first, coalesce(upper(period), date '9999-01-01') AS stop
         FROM approved_mapping WHERE scheme='uei'""").fetchall()
@@ -72,7 +72,7 @@ def funding(conn):
         recipients.setdefault(a.award_id, set()).add(a.recipient_uei)
         if org:
             held.add((a.award_id, org))
-    lines, totals = {}, {}
+    lines = {}
     for row in conn.execute("SELECT * FROM award_funding_line"):
         lines.setdefault(row["award_id"], []).append(row)
     for award in conn.execute("SELECT * FROM award_funding").fetchall():
@@ -86,8 +86,50 @@ def funding(conn):
             end = date(r["fiscal_year"] - 1 + month // 12, month % 12 + 1, 1) - timedelta(days=1)
             org = owner(award["recipient_uei"], end)
             if org and (r["award_id"], org) in held:
-                key = org, r["fiscal_year"], r["federal_account"]
-                totals[key] = totals.get(key, 0) + int(r["obligation"] * 100)
+                yield org, end, r
+
+
+def _add(totals, key, row):
+    totals[key] = totals.get(key, 0) + int(row["obligation"] * 100)
+
+
+def funding(conn):
+    """Account obligations in cents by organization, fiscal year and account."""
+    totals = {}
+    for org, _, r in _funding_rows(conn):
+        _add(totals, (org, r["fiscal_year"], r["federal_account"]), r)
+    return totals
+
+
+def law_funding(conn):
+    """Obligations in cents by organization, fiscal year, law, code and account, rebuilt from source tables."""
+    contested = _contested(conn)
+    codes = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code")}
+    enacted = {r["law_id"]: r for r in conn.execute("SELECT * FROM enacted_law")}
+    listings = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code_listing")}
+    named, opens, reviews, stated, itemized = {}, {}, {}, {}, {}
+    for r in conn.execute("SELECT * FROM fund_code_law"):
+        named.setdefault(r["fund_code"], []).append(r["law_id"])
+    for r in conn.execute("SELECT * FROM fund_code_account"):
+        opens.setdefault((r["fund_code"], r["federal_account"]), []).append(r["first_year"] or 0)
+    for r in conn.execute("SELECT * FROM law_link_review ORDER BY id"):
+        reviews[r["fund_code"], r["law_id"], r["federal_account"]] = r  # The latest decision stands.
+    for r in conn.execute("SELECT * FROM award_fund_code"):
+        _add(stated, (r["award_id"], r["fund_code"]), r)
+    for r in conn.execute("SELECT * FROM award_funding_line WHERE fund_code IS NOT NULL"):
+        _add(itemized, (r["award_id"], r["fund_code"]), r)
+    totals = {}
+    for org, end, r in _funding_rows(conn):
+        code, account = r["fund_code"], r["federal_account"]
+        laws = named.get(code, [])
+        if len(laws) != 1 or laws[0] not in enacted or (code, account) not in opens:
+            continue
+        law, review, award = enacted[laws[0]], reviews.get((code, laws[0], account)), (r["award_id"], code)
+        if (review and review["decision"] == "approved" and review["code_evidence"] == codes[code]
+                and review["law_evidence"] == law["evidence"] and not contested & {codes[code], law["evidence"], listings[code]}
+                and stated.get(award, 0) == itemized[award] and end >= law["enacted_on"]
+                and r["fiscal_year"] >= min(opens[code, account])):
+            _add(totals, (org, r["fiscal_year"], laws[0], code, account), r)
     return totals
 
 
@@ -95,7 +137,17 @@ def funding_differences(conn):
     """Organization, fiscal year and account totals where the two calculations disagree."""
     sql = {(r["org_id"], r["fiscal_year"], r["federal_account"]): int(r["n"] * 100) for r in conn.execute(
         "SELECT org_id, fiscal_year, federal_account, sum(obligation) AS n FROM organization_funding GROUP BY 1, 2, 3")}
-    other = funding(conn)
+    return _unequal(sql, funding(conn))
+
+
+def law_differences(conn):
+    """The same comparison for obligations tied to a public law."""
+    keys = "org_id", "fiscal_year", "law_id", "fund_code", "federal_account"
+    sql = {tuple(r[k] for k in keys): int(r["obligation"] * 100) for r in conn.execute("SELECT * FROM organization_law_funding")}
+    return _unequal(sql, law_funding(conn))
+
+
+def _unequal(sql, other):
     return [(*key, sql.get(key), other.get(key)) for key in sorted(sql.keys() | other.keys()) if sql.get(key) != other.get(key)]
 
 
@@ -153,7 +205,7 @@ def export(conn, directory):
     directory = Path(directory).resolve()
     if directory.is_relative_to(db.SQL.parent):
         raise ValueError("Export outside the repository")
-    if len(differences(conn)) or funding_differences(conn):
+    if len(differences(conn)) or funding_differences(conn) or law_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")
@@ -165,7 +217,8 @@ def export(conn, directory):
                     csv_sha256=sha256(body.encode()).hexdigest(),
                     migrations={r["name"]: r["sha256"] for r in conn.execute("SELECT name, sha256 FROM schema_migration ORDER BY name")},
                     runs=[r["capture_sha256"] for r in conn.execute("SELECT capture_sha256 FROM ingest_run WHERE status='succeeded' ORDER BY id")],
-                    approvals=[r["review_id"] for r in conn.execute("SELECT review_id FROM approved_mapping ORDER BY review_id")])
+                    approvals=[r["review_id"] for r in conn.execute("SELECT review_id FROM approved_mapping ORDER BY review_id")],
+                    law_reviews=[r["id"] for r in conn.execute("SELECT id FROM law_link_review ORDER BY id")])
     (directory / f"{name}.csv").write_text(body, encoding="utf-8")
     (directory / f"{name}.manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return directory / f"{name}.csv"

@@ -1,0 +1,130 @@
+"""Which public law a fund code stands for, which accounts report under it, and human review of the link.
+
+The code list and the account listing both come from USAspending; enactment comes from Congress.gov.
+Only a code that names exactly one law can support a link. Nothing is matched by title or topic.
+"""
+import re
+
+from usaspending import BASE
+
+from .entities import _reviewer
+from .transport import Capture, money, require, text
+
+CODES = BASE + "references/def_codes/"
+ACCOUNTS = BASE + "disaster/federal_account/spending/"
+LAW_BASE = "https://api.congress.gov/v3/law/"
+PER_PAGE = 100
+MAX_PAGES = 10
+LAW_ID = re.compile(r"(1\d\d)-([1-9]\d{0,3})")
+CODE = re.compile(r"[A-Z0-9]{1,3}")
+NAMED = re.compile(r"(Emergency|Non-emergency|Disaster|Wildfire Suppression) P\.L\. (\d{2,3}-\d+)")
+TEXT_URL = re.compile(r"https?://(?:www\.)?govinfo\.gov/content/pkg/PLAW-(\d+)publ(\d+)/\S+")
+TREASURY = re.compile(r"(?:\d{3}-)?(\d{3})-(X|(\d{4})/(\d{4}))-(\d{4})-\d{3}")
+
+
+def _named(row):
+    """The laws one code names. Codes such as Q describe money that no listed law designated."""
+    parts = [NAMED.fullmatch(p.strip()) for p in text(row["public_law"]).split("|")]
+    if not any(parts):
+        return []
+    titles, urls = text(row["title"]).split("|"), row["urls"] or []
+    require(all(parts) and len(parts) == len(titles) == len(urls), "Fund code laws are incomplete")
+    laws = []
+    for match, title, url in zip(parts, titles, urls):
+        link = TEXT_URL.fullmatch(url)
+        require(link and "-".join(link.groups()) == match[2], "Law text link names another law")
+        laws.append(dict(law_id=match[2], designation=match[1], title=text(title),
+                         text_url="https://" + url.split("://", 1)[1]))
+    require(len({law["law_id"] for law in laws}) == len(laws), "Repeated law")
+    return sorted(laws, key=lambda law: law["law_id"])
+
+
+def capture_codes(codes, transport):
+    """The full code list, plus every account reported under each requested code."""
+    codes = sorted(set(codes))
+    require(len(codes) <= 20 and all(CODE.fullmatch(c) for c in codes), "Request up to 20 valid codes")
+    out = Capture("USAspending", dict(fund_codes=codes), transport)
+    body, page = out.get(CODES)
+    listed = {text(row["code"]): _named(row) for row in body["codes"]}
+    require(len(listed) == len(body["codes"]) > 0, "Repeated fund code")
+    for code, laws in listed.items():
+        out.add("fund_code", code, page, dict(fund_code=code, laws=laws))
+    for code in codes:
+        require(code in listed, "Unknown fund code")
+        if len(listed[code]) != 1:
+            out.skip("code_does_not_name_one_law")
+            continue
+        _accounts(out, code)
+    return out.result()
+
+
+def _accounts(out, code):
+    lines, first, total = {}, None, None
+    for number in range(1, MAX_PAGES + 1):
+        body, page = out.post(ACCOUNTS, dict(filter=dict(def_codes=[code]), spending_type="total",
+                                            pagination=dict(limit=PER_PAGE, page=number, sort="id", order="asc")))
+        meta, totals = body["page_metadata"], (money(body["totals"]["obligation"]), money(body["totals"]["total_budgetary_resources"]))
+        first, total = page if first is None else first, total or (meta["total"], totals)
+        require(meta["page"] == number and total == (meta["total"], totals), "Listing changed while paging")
+        for row in body["results"]:
+            account = text(row["code"])
+            require(row["children"], "Account lacks Treasury accounts")
+            for child in row["children"]:
+                symbol = text(child["code"])
+                match = TREASURY.fullmatch(symbol)
+                require(match and f"{match[1]}-{match[5]}" == account and symbol not in lines, "Unexpected Treasury account")
+                lines[symbol] = dict(
+                    treasury_account=symbol, federal_account=account, account_title=text(row["description"]),
+                    first_year=match[3] and int(match[3]), last_year=match[4] and int(match[4]),
+                    obligated=money(child["obligation"]), resources=money(child["total_budgetary_resources"]))
+        if not meta["hasNext"]:
+            break
+    else:
+        raise ValueError("Page budget exceeded")
+    require(len({line["federal_account"] for line in lines.values()}) == total[0], "Account listing is incomplete")
+    out.add("fund_code_listing", code, first, dict(fund_code=code, obligated=total[1][0], resources=total[1][1],
+                                                   accounts=[lines[k] for k in sorted(lines)]))
+
+
+def capture_laws(law_ids, transport):
+    """Bill, title and enactment date of public laws, as recorded by Congress.gov."""
+    law_ids = sorted(set(law_ids))
+    require(0 < len(law_ids) <= 50, "Request between 1 and 50 laws")
+    out = Capture("Congress", dict(laws=law_ids), transport)
+    for law_id in law_ids:
+        match = LAW_ID.fullmatch(law_id)
+        require(match, "Invalid law ID")
+        body, page = out.get(f"{LAW_BASE}{match[1]}/pub/{match[2]}", dict(format="json"))
+        bill = body["bill"]
+        require(any(l["type"] == "Public Law" and l["number"] == law_id for l in bill.get("laws") or []), "Bill did not become this law")
+        kind, number = text(bill["type"]).lower(), text(bill["number"])
+        listing, _ = out.get(f"https://api.congress.gov/v3/bill/{int(bill['congress'])}/{kind}/{number}/actions",
+                             dict(format="json", limit=250))
+        days = {a["actionDate"] for a in listing["actions"] if a["type"] == "BecameLaw"
+                and re.fullmatch(rf"Became Public Law No: {law_id}\.?", " ".join(a["text"].split()))}
+        require(len(days) == 1, "Enactment date is missing or disputed")
+        out.add("enacted_law", law_id, page, dict(law_id=law_id, bill_id=f"{bill['congress']}-{kind}-{number}",
+                                                  title=text(bill["title"]), enacted_on=days.pop()),
+                version=bill.get("updateDateIncludingText") or bill.get("updateDate"))
+    return out.result()
+
+
+def queue(conn):
+    """Links behind approved awards that need a decision, largest first."""
+    return conn.execute("""SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status,
+          count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation
+        FROM law_account_link l JOIN funding_line f USING (fund_code, federal_account)
+        WHERE l.status IN ('awaiting_review', 'review_outdated') GROUP BY 1, 2, 3, 4, 5, 6, 7
+        ORDER BY sum(abs(f.obligation)) DESC, 1, 3""").fetchall()
+
+
+def decide(conn, *, fund_code, law_id, federal_account, decision, reviewer, evidence_url, rationale,
+           locator=None, role="reviewer"):
+    """Record a decision against the exact source revisions now loaded. The database enforces what is allowed."""
+    link = conn.execute("""SELECT code_evidence, law_evidence FROM law_account_link
+        WHERE (fund_code, law_id, federal_account) = (%s, %s, %s)""", (fund_code, law_id, federal_account)).fetchone()
+    require(link, "No source record states this link")
+    return conn.execute("""INSERT INTO law_link_review(fund_code, law_id, federal_account, decision, locator, evidence_url,
+          rationale, reviewer_id, code_evidence, law_evidence) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                        (fund_code, law_id, federal_account, decision, locator, evidence_url, rationale,
+                         _reviewer(conn, reviewer, role), link["code_evidence"], link["law_evidence"])).fetchone()["id"]

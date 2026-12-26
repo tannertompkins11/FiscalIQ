@@ -5,10 +5,13 @@ from hashlib import sha256
 import json
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Money = Annotated[Decimal, Field(max_digits=18, decimal_places=2, allow_inf_nan=False)]
+FundCode = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{1,3}$")]
+LawId = Annotated[str, StringConstraints(pattern=r"^[0-9]{2,3}-[0-9]+$")]
+Account = Annotated[str, StringConstraints(pattern=r"^[0-9]{3}-[0-9]{4}$")]
 CommitteeId = Annotated[str, StringConstraints(pattern=r"^C[0-9]{8}$")]
 
 
@@ -48,6 +51,12 @@ class FundingLine(Projected):
     fiscal_year: Annotated[int, Field(ge=2017, le=2035)]
     fiscal_period: Annotated[int, Field(ge=1, le=12)]
     obligation: Money
+    fund_code: FundCode | None = None
+
+
+class CodeTotal(Projected):
+    fund_code: FundCode
+    obligation: Money
 
 
 class AwardFunding(Projected):
@@ -57,6 +66,7 @@ class AwardFunding(Projected):
     total_obligation: Money
     account_obligation: Money
     lines: list[FundingLine]
+    fund_codes: list[CodeTotal] = []
 
 
 class FederalAccountYear(Projected):
@@ -68,6 +78,57 @@ class FederalAccountYear(Projected):
     agency: Text
     budgetary_resources: Money
     obligated: Money
+
+
+class AccountYearGap(Projected):
+    """The source listed this account-year but reported no usable totals for it."""
+    account_year_id: Text
+    federal_account: Account
+    fiscal_year: int
+
+
+class NamedLaw(Projected):
+    law_id: LawId
+    designation: Text
+    title: Text
+    text_url: Annotated[str, StringConstraints(pattern=r"^https://(www\.govinfo\.gov|example\.invalid)/")]
+
+
+class FundCodeRecord(Projected):
+    """An official code for designated money. It may name one law, several, or none."""
+    fund_code: FundCode
+    laws: list[NamedLaw]
+
+
+class CodeAccount(Projected):
+    treasury_account: Text
+    federal_account: Account
+    account_title: Text
+    first_year: int | None
+    last_year: int | None
+    obligated: Money
+    resources: Money
+
+
+class FundCodeListing(Projected):
+    """Every account reported under one code, cumulative over all years. It has no fiscal year."""
+    fund_code: FundCode
+    obligated: Money
+    resources: Money
+    accounts: list[CodeAccount]
+
+    @model_validator(mode="after")
+    def complete(self):
+        if (sum(a.obligated for a in self.accounts), sum(a.resources for a in self.accounts)) != (self.obligated, self.resources):
+            raise ValueError("Accounts do not add up to the stated total")
+        return self
+
+
+class EnactedLaw(Projected):
+    law_id: LawId
+    bill_id: Text
+    title: Text
+    enacted_on: date
 
 
 class Citation(Projected):
@@ -152,6 +213,10 @@ TYPES = {
     "award_window": ("USAspending", AwardWindow, "award_window", "window_id", 1),
     "award_funding": ("USAspending", AwardFunding, "award_funding", "award_id", 0),
     "federal_account_year": ("USAspending", FederalAccountYear, "federal_account_year", "account_year_id", 0),
+    "account_year_gap": ("USAspending", AccountYearGap, "account_year_gap", "account_year_id", 0),
+    "fund_code": ("USAspending", FundCodeRecord, "fund_code", "fund_code", 0),
+    "fund_code_listing": ("USAspending", FundCodeListing, "fund_code_listing", "fund_code", 0),
+    "enacted_law": ("Congress", EnactedLaw, "enacted_law", "law_id", 0),
     "lda_filing": ("LDA", LdaFiling, "lda_filing", "filing_uuid", 0),
     "fec_committee": ("FEC", FecCommittee, "fec_committee", "committee_id", 0),
     "fec_report": ("FEC", FecReport, "fec_report", "report_id", 1),
@@ -162,18 +227,26 @@ TYPES = {
 SOURCE_ORDER = {"fec_committee": "cycle"}
 CHILDREN = {
     "award_window": {"transactions": ("award_window_action", lambda v: v.model_dump())},
-    "award_funding": {"lines": ("award_funding_line", lambda v: v.model_dump())},
+    "award_funding": {"lines": ("award_funding_line", lambda v: v.model_dump()),
+                      "fund_codes": ("award_fund_code", lambda v: v.model_dump())},
+    "fund_code": {"laws": ("fund_code_law", lambda v: v.model_dump())},
+    "fund_code_listing": {"accounts": ("fund_code_account", lambda v: v.model_dump())},
     "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
                    "citations": ("lda_bill_citation", lambda v: v.model_dump())},
     "bill": {"committees": ("legislation_committee", lambda v: v.model_dump())},
 }
 
 
+# Fields added after captures existed. Leaving them out when empty keeps the hash of every older capture,
+# so loading one again is still recognized as unchanged.
+ADDED = {"fund_code": None, "fund_codes": []}
+
+
 def revision(record):
     """Hash of normalized field values, independent of page order and retrieval time."""
     def norm(value):
         if isinstance(value, dict):
-            return {k: norm(v) for k, v in value.items()}
+            return {k: norm(v) for k, v in value.items() if k not in ADDED or v != ADDED[k]}
         if isinstance(value, list):
             return [norm(v) for v in value]
         if isinstance(value, Decimal):

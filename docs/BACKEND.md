@@ -33,6 +33,10 @@ python -m fiscaliq queue
 python -m fiscaliq approve SCHEME IDENTIFIER ID --relation same_entity --from 2023-01-01 --reviewer "Full Name" --evidence-url https://... --rationale "..."
 python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence   # after approval
 python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
+python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
+python -m fiscaliq capture-laws ../private_evidence                                # enactment of the laws those codes name
+python -m fiscaliq law-queue
+python -m fiscaliq approve-law Z 117-58 000-0000 --locator "Div. J, title III" --reviewer "Full Name" --evidence-url https://www.govinfo.gov/... --rationale "..."
 python -m fiscaliq reconcile
 ```
 
@@ -50,7 +54,17 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 
 **Reviews are an append-only log.** Database constraints block two owners for one recipient or lobbying client at the same time. A PAC may be connected to several organizations, and cross-organization totals count it once. Name proposals carry a similarity score, which is not a probability.
 
-**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding has its own second calculation.
+**A law is linked only through an official fund code.** Agencies tag some money with a Disaster Emergency Fund Code, and USAspending publishes the public law each code stands for. A link needs all of the following:
+
+- the code names exactly one law, and Congress.gov confirms its enactment
+- the account is listed under that code
+- the award's lines match its stated total for the code
+- the reporting period is not before enactment or before the account opened
+- a person has reviewed the enacted text and recorded the section
+
+Anything else is held, with its reason shown. Titles are never matched. A review is tied to the exact source revisions the reviewer saw, and reopens if either changes.
+
+**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding and law links each have their own second calculation.
 
 ## Measurement rules
 
@@ -60,6 +74,7 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 | FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Two current reports covering the same day are both excluded. Refunds (line 16) are shown beside the total and never subtracted, because the report does not say which contribution was returned. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
 | USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
+| Fund codes | Obligations per award, account and law, by fiscal period. Account totals under a code are cumulative since enactment, so they have no fiscal year and are never shown under one. |
 | USAspending funding | Account obligations per award, summed by account, program activity and fiscal period. Lines must equal the account total stated on the award. Rows have no identifier and real rows can be identical, so they are added and never deduplicated. Outlays are discarded because they are running totals. |
 
 Lobbyist names, filing descriptions, payee names and individual payees are dropped before anything is written.
@@ -80,7 +95,9 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - An award's funding hash covers its detail page. The funding page hashes stay in the capture file, as with bill committees.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
-- No loaded source links a bill to a federal account, so no path runs from a bill to an award. Budgetary resources include balances carried forward and are not labeled budget authority. The baseline `program_funding` table stays empty.
+- Fund codes cover emergency, disaster, wildfire and infrastructure money. Ordinary annual appropriations carry no code that names a law, so most awards have no law link. Never read a missing link as "no law".
+- The reviewer supplies the section of the law. The enacted text itself is not downloaded or parsed.
+- Budgetary resources include balances carried forward and are not labeled budget authority. The baseline `program_funding` table stays empty.
 - Account data is reported per award. It never identifies a contract action. Fiscal-year funding and calendar-year obligations describe the same commitments, so never add them.
 - The API has no authentication and binds to this machine only.
 
@@ -110,3 +127,17 @@ Private captures, loaded into a disposable production-kind database. No mapping 
 | Congress.gov | Both bills carried an update time. |
 
 A busy recipient needs about two requests per award. One month for one recipient took 105 requests and nearly four minutes.
+
+## Live check, 26 December 2026
+
+Private captures, loaded into a disposable production-kind database. No mapping or law link was approved.
+
+| Check | Result |
+|---|---|
+| Fund-code list | 52 codes. 48 name one law, one names four, and three name none. |
+| Account listings | Codes Z, AAJ and 1: 120, 44 and 17 accounts. Treasury accounts add up to the stated totals exactly. |
+| Enactment | 5 of 5 laws returned a bill and one enactment date. |
+| Awards | 18 sampled, 12 loaded, 6 refused because the recipient's organization status was unresolved. All 12 match their stated account total. All 37 lines carry a code, all match the award's own total per code, and no coded line predates its law or uses an unlisted account. |
+| Refund field | In 15 of 15 reports with a nonzero value, the OpenFEC field equals the itemized Schedule A line 16 receipts in size. Filers enter those receipts with either sign, so the itemized sign is unreliable. |
+
+The first request for a code's account listing can take over a minute at the source.

@@ -292,7 +292,7 @@ class FundingDatabaseTests(ApiCase):
 
     def test_graph_links_awards_to_accounts_with_evidence(self):
         graph = self.get("graph", type="award", id=AWARD, year=2024)
-        self.assertEqual({e["kind"] for e in graph["edges"]}, {"holds_award", "account_funding"})
+        self.assertEqual({e["kind"] for e in graph["edges"]}, {"holds_award", "account_funding", "law_funding"})
         edge = next(e for e in graph["edges"] if e["kind"] == "account_funding")
         self.assertEqual((edge["src_type"], edge["dst_type"], edge["basis"]), ("award", "federal_account", "documented"))
         proof = self.get("evidence", year=2024, **{k: edge[k] for k in ("src_type", "src_id", "dst_type", "dst_id", "kind")})

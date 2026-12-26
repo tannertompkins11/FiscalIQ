@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import usaspending
 from pipeline import ORGS, generate
 
-from . import congress, db, entities, fec, ingest, lda, spending
+from . import congress, db, entities, fec, ingest, laws, lda, spending
 
 REVIEWER = "Fictional Reviewer"
 AGENCIES = ["Fictional Department A", "Fictional Department B", "Fictional Department C"]
@@ -22,6 +22,11 @@ SECTORS = ["Defense", "Healthcare", "Technology", "Energy"]
 COMMITTEES = [("simx01", "Simulated Oversight Committee", "House"), ("simx02", "Simulated Finance Committee", "Senate"),
               ("simx03", "Simulated Infrastructure Committee", "House")]
 ROWS = {(r["org"], r["year"]): r for r in generate()}
+
+
+# Fictional fund codes, one for each situation the link rules must tell apart. Real law numbers never reach 9901.
+FUND_CODES = {"XA": ["Emergency P.L. 118-9901"], "XB": ["Emergency P.L. 118-9901", "Non-emergency P.L. 119-9901"],
+              "XC": ["Disaster P.L. 119-9902"], "Q": ["Not Designated"]}
 
 
 def slug(name):
@@ -73,13 +78,16 @@ def _funding(n, year):
     """Two real-world quirks: activity is sometimes missing, and one award's lines do not add up."""
     first, second, third = _actions(n, year)
     account = f"999-{n % 3 + 1:04}"
-    rows = [(year, 5, first, "0001", "SIMULATED RESEARCH"), (year, 9, second, "0002", "SIMULATED OPERATIONS"),
-            (year + 1, 2, third, None, None)]
+    # Law 118-9901 is enacted in May 2023, so period 5 of 2023 precedes it and must not be linked.
+    codes = ["XA", "XA", "Q"] if n % 3 else ["XB", "XC", None]
+    rows = [(year, 5, first, "0001", "SIMULATED RESEARCH", codes[0]), (year, 9, second, "0002", "SIMULATED OPERATIONS", codes[1]),
+            (year + 1, 2, third, None, None, codes[2])]
     if (n, year) == (4, 2023):
         rows.pop()
     return [dict(transaction_obligated_amount=amount, gross_outlay_amount=None, federal_account=account,
                  account_title=f"Simulated Account {n % 3 + 1}", program_activity_code=code, program_activity_name=name,
-                 reporting_fiscal_year=fy, reporting_fiscal_month=period) for fy, period, amount, code, name in rows] + [
+                 reporting_fiscal_year=fy, reporting_fiscal_month=period, disaster_emergency_fund_code=tag)
+            for fy, period, amount, code, name, tag in rows] + [
         dict(transaction_obligated_amount=None, gross_outlay_amount=5, federal_account=account, account_title="Simulated",
              program_activity_code=None, program_activity_name=None, reporting_fiscal_year=year, reporting_fiscal_month=9)]
 
@@ -112,10 +120,39 @@ def _awards(url, body=None):
         n, year = map(int, award.split("_")[-2:])
         # The second fictional award began before account reporting did, so part of it has no account.
         total = sum(_actions(n, year))
-        return json.dumps(dict(generated_unique_award_id=award, total_account_obligation=total,
+        tagged = {}
+        for row in _funding(n, year):
+            if row["transaction_obligated_amount"] is not None and (tag := row["disaster_emergency_fund_code"]):
+                tagged[tag] = tagged.get(tag, 0) + row["transaction_obligated_amount"]
+        return json.dumps(dict(generated_unique_award_id=award,
+                               account_obligations_by_defc=[dict(code=c, amount=v) for c, v in tagged.items()], total_account_obligation=total,
                                total_obligation=total + (1_000_000 if n == 2 else 0),
                                recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
     return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False))).encode()
+
+
+def _laws(url, body=None):
+    """The fund-code list, the accounts under one code, and enactment of the simulated appropriations acts."""
+    if url == laws.CODES:
+        return json.dumps(dict(codes=[dict(
+            code=code, public_law="|".join(named), title="|".join("Simulated Appropriations Act" for _ in named), disaster=None,
+            urls=[f"http://www.govinfo.gov/content/pkg/PLAW-{p.split()[-1].replace('-', 'publ')}/pdf/x.pdf" for p in named] if "P.L." in named[0] else None)
+            for code, named in FUND_CODES.items()])).encode()
+    if url == laws.ACCOUNTS:
+        rows = [dict(code=f"999-{k:04}", description=f"Simulated Account {k}", obligation=k * 700_000_000,
+                     total_budgetary_resources=k * 900_000_000,
+                     children=[dict(code=f"999-X-{k:04}-000", obligation=k * 700_000_000, total_budgetary_resources=k * 900_000_000)])
+                for k in (1, 2, 3)]
+        return json.dumps(dict(results=rows, page_metadata=dict(page=1, total=len(rows), hasNext=False), totals=dict(
+            obligation=sum(r["obligation"] for r in rows),
+            total_budgetary_resources=sum(r["total_budgetary_resources"] for r in rows)))).encode()
+    cong = re.search(r"/(?:law|bill)/(\d+)/", url)[1]
+    year = 2023 if cong == "118" else 2025
+    if "/actions" in url:
+        return json.dumps(dict(actions=[dict(type="BecameLaw", actionDate=f"{year}-05-20", text=f"Became Public Law No: {cong}-9901.")])).encode()
+    return json.dumps(dict(bill=dict(congress=int(cong), type="S", number="99001", title="Simulated Appropriations Act",
+                                     updateDateIncludingText=f"{year}-06-01T00:00:00Z",
+                                     laws=[dict(type="Public Law", number=f"{cong}-9901")]))).encode()
 
 
 def _filings(year):
@@ -236,6 +273,9 @@ def _mark(capture):
     for page in capture["pages"]:
         parts = urlsplit(page["public_url"])
         page["public_url"] = f"https://example.invalid/synthetic/{parts.netloc}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+    for record in capture["records"]:
+        for law in record["fields"].get("laws", []):
+            law["text_url"] = f"https://example.invalid/synthetic/law/{law['law_id']}"
     return capture
 
 
@@ -262,6 +302,8 @@ def captures():
             yield _mark(fec.capture(pac(n), cycle, _fec))
     ids = [f"{c}-hr-{90001 + k}" for c in (118, 119) for k in range(4)] + ["118-s-99001", "119-s-99001"]
     yield _mark(congress.capture(ids, _congress))
+    yield _mark(laws.capture_codes(["XA", "XC"], _laws))
+    yield _mark(laws.capture_laws(["118-9901", "119-9901"], _laws))
 
 
 def seed(dsn=None):
@@ -288,4 +330,10 @@ def seed(dsn=None):
                                 evidence_url="https://example.invalid/synthetic/review",
                                 rationale="Fictional approval for the demo dataset.")
         entities.propose(conn)
+        # The third account stays unreviewed.
+        for k in (1, 2):
+            laws.decide(conn, fund_code="XA", law_id="118-9901", federal_account=f"999-{k:04}", decision="approved",
+                        reviewer=REVIEWER, locator=f"Simulated title {k}, section 10{k}",
+                        evidence_url="https://example.invalid/synthetic/law/118-9901",
+                        rationale="Fictional approval for the demo dataset.")
     return totals

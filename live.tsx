@@ -13,6 +13,9 @@ type Coverage = {year:number,contract_days:number|null,contract_days_covered:num
 type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
   awards:number,obligation:string,account_share:string|null}
 type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null}}
+type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
+  awards:number,obligation:string,text_url:string,locator:string}
+type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
 
 const metrics:[Key,string,string][] = [
@@ -70,7 +73,7 @@ function covered(c:Coverage,metric:Key){
 
 function Accounts({data,year}:{data:Funding,year:number}){
   const c=data.coverage,gap=c.award_obligation!==null&&c.account_obligation!==null&&+c.award_obligation!==+c.account_obligation
-  return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded, and it does not name a bill.</p>
+  return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded.</p>
     {data.accounts.length?<div className="scroll"><table><thead><tr><th>Federal account</th><th>Program activity</th><th>Awards</th><th>Obligated in FY {year}</th><th>Share of account</th></tr></thead>
       <tbody>{data.accounts.map((a,i)=>{const first=data.accounts[i-1]?.federal_account!==a.federal_account
         return <tr key={a.federal_account+a.program_activity_code+a.program_activity_name}><td>{first&&<>{a.account_title}<br/><span>{a.federal_account}{a.agency&&` · ${a.agency}`}</span></>}</td>
@@ -78,6 +81,21 @@ function Accounts({data,year}:{data:Funding,year:number}){
       :<p>No account funding is available for this fiscal year.</p>}
     <p>{c.traced} of {c.awards} {c.awards===1?"award":"awards"} with activity in FY {year} {c.traced===1?"has":"have"} funding lines that match the total stated on the award.
       {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p></>
+}
+
+const held:Record<string,string> = {linked:"Linked to one enacted law",no_law_named:"Code names no law, such as ordinary annual funding",no_code:"No fund code recorded",
+  ambiguous_law:"Code names several laws",awaiting_review:"Awaiting review of the law's text",review_outdated:"Source changed since review",rejected:"Link rejected by a reviewer",
+  outside_period:"Reported before the law or account began",law_not_verified:"Enactment not confirmed",code_not_loaded:"Code list not loaded",
+  code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records"}
+
+function LawTable({data,year}:{data:Laws,year:number}){
+  return <><p>Agencies tag some money, mostly emergency, disaster and infrastructure funding, with a code that stands for a law. This shows where the money came from. It does not show why an award was made.</p>
+    {data.laws.length?<div className="scroll"><table><thead><tr><th>Law</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th>Obligated in FY {year}</th><th>Law text</th></tr></thead>
+      <tbody>{data.laws.map(l=><tr key={l.law_id+l.fund_code+l.federal_account}><td>{l.law_title}<br/><span>P.L. {l.law_id} · enacted {l.enacted_on}</span></td>
+        <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code} · {l.designation}</td><td>{l.awards}</td><td>{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
+      :<p>No reviewed link to a law for this fiscal year.</p>}
+    {data.status.length>0&&<><h3>All account funding by whether a law can be named</h3>{[...data.status].sort((a,b)=>+(b.status==="linked")-+(a.status==="linked")).map(s=>
+      <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{usd(s.obligation)}</b></div>)}</>}</>
 }
 
 export function Live({meta}:{meta:Meta}){
@@ -93,10 +111,11 @@ export function Live({meta}:{meta:Meta}){
   const records=useApi<Rec[]>(org&&!explore?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
   const coverage=useApi<Coverage[]>(org&&!explore?`/api/organizations/${org.org_id}/coverage`:null)
   const funding=useApi<Funding>(org&&!explore?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
+  const laws=useApi<Laws>(org&&!explore?`/api/organizations/${org.org_id}/laws?fiscal_year=${year}`:null)
   const now=coverage.data?.find(c=>c.year===year),extent=now&&covered(now,metric)
   const label=metrics.find(m=>m[0]===metric)![1]
   const max=Math.max(1,...list.map(o=>+(o[metric]??0)))
-  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error
+  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error??laws.error
   return <>
     <header><div><strong><i>▥</i> Fiscal<span>IQ</span></strong><nav>
       {["Overview","Influence Explorer"].map((s,i)=><button key={s} aria-pressed={explore===!!i} onClick={()=>E(!!i)}>{s}</button>)}
@@ -142,6 +161,9 @@ export function Live({meta}:{meta:Meta}){
       </article>
       <article className="records funding"><small>PROGRAM FUNDING &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Federal accounts behind the awards</h2>
         {funding.data&&<Accounts data={funding.data} year={year}/>}
+      </article>
+      <article className="records laws"><small>ENACTED LAWS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Laws behind the funding</h2>
+        {laws.data&&<LawTable data={laws.data} year={year}/>}
       </article></>}
       <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>
         <div className="evidence"><section><h3>Sources</h3>{meta.sources.map(s=><div className="pair" key={s.source}><span>{s.source}</span><span>{s.records} records · {s.last_success.slice(0,10)}</span></div>)}</section>

@@ -14,7 +14,7 @@ Year = Annotated[int, Query(ge=2023, le=2025)]
 Measure = Literal["obligations", "lobbying", "contributions"]
 Sector = Literal["Defense", "Healthcare", "Technology", "Energy"]
 NodeType = Literal["organization", "recipient", "lda_client", "committee", "agency", "issue", "bill",
-                   "congressional_committee", "award", "federal_account"]
+                   "congressional_committee", "award", "federal_account", "law"]
 NOTICE = ("Separate financial measures from public records. Shared bills, issues or committees show overlap "
           "in the records. They do not show that spending caused a decision.")
 COLUMNS = ("src_type", "src_id", "dst_type", "dst_id", "kind")
@@ -39,7 +39,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.2.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.3.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -140,6 +140,20 @@ def funding(conn: Conn, org_id: str, fiscal_year: Year):
     return dict(fiscal_year=fiscal_year, accounts=found, coverage=awards)
 
 
+@app.get("/api/organizations/{org_id}/laws")
+def laws(conn: Conn, org_id: str, fiscal_year: Year):
+    """Public laws named by the fund codes on an organization's awards, and what could not be linked.
+
+    Only reviewed links to verified enacted laws appear. `status` splits every funding line for the year,
+    so its rows add up to the account funding total and unlinked money stays visible."""
+    linked = rows(conn, """SELECT law_id, law_title, enacted_on, designation, fund_code, federal_account, account_title,
+          awards, obligation, text_url, locator FROM organization_law_funding
+        WHERE org_id=%s AND fiscal_year=%s ORDER BY obligation DESC, law_id, federal_account""", (org_id, fiscal_year))
+    status = rows(conn, """SELECT status, count(DISTINCT award_id) AS awards, sum(obligation) AS obligation
+        FROM law_funding_line WHERE org_id=%s AND fiscal_year=%s GROUP BY status ORDER BY status""", (org_id, fiscal_year))
+    return dict(fiscal_year=fiscal_year, laws=linked, status=status)
+
+
 @app.get("/api/organizations/{org_id}/coverage")
 def coverage(conn: Conn, org_id: str):
     """How much of each approved mapping was captured. Uncaptured days can raise or lower a total."""
@@ -154,25 +168,33 @@ IN_YEAR = """(on_date IS NULL OR extract(year FROM on_date)=%(year)s)
     AND (period IS NULL OR period && daterange(make_date(%(year)s,1,1), make_date(%(year)s+1,1,1)))"""
 
 
+KNOWN = ("SELECT 1 FROM graph_record WHERE src_type=%s AND src_id=%s LIMIT 1",
+         "SELECT 1 FROM graph_record WHERE dst_type=%s AND dst_id=%s LIMIT 1")
+
+
 @app.get("/api/graph")
 def graph(conn: Conn, type: NodeType, id: str, year: Year = 2025,
           depth: Annotated[int, Query(ge=1, le=3)] = 1, limit: Annotated[int, Query(ge=10, le=300)] = 120):
     """Relationships within `depth` steps of a node, aggregated from individual records."""
     start = (type, id)
-    if not conn.execute("SELECT 1 FROM graph_record WHERE (src_type, src_id)=(%(t)s, %(i)s) OR (dst_type, dst_id)=(%(t)s, %(i)s) LIMIT 1",
-                        dict(t=type, i=id)).fetchone() and not (type == "organization" and conn.execute(
-                            "SELECT 1 FROM organization WHERE id=%s", (id,)).fetchone()):
+    if not any(conn.execute(query, (type, id)).fetchone() for query in KNOWN) and not (type == "organization" and conn.execute(
+            "SELECT 1 FROM organization WHERE id=%s", (id,)).fetchone()):
         raise HTTPException(404, "No approved records for this node")
     seen, frontier, edges, truncated = {start: 0}, [start], {}, False
     for step in range(1, depth + 1):
         if not frontier:
             break
-        found = rows(conn, f"""WITH f AS (SELECT * FROM unnest(%(types)s::text[], %(ids)s::text[]) AS f(type, id))
+        # Looked up from each end apart: one OR over both ends would make the database build every relationship.
+        found = rows(conn, f"""WITH near AS MATERIALIZED (
+              SELECT * FROM graph_record WHERE src_type=ANY(%(types)s) AND src_id=ANY(%(ids)s)
+              UNION ALL SELECT * FROM graph_record WHERE dst_type=ANY(%(types)s) AND dst_id=ANY(%(ids)s)
+                AND NOT (src_type=ANY(%(types)s) AND src_id=ANY(%(ids)s))),
+            f AS (SELECT * FROM unnest(%(types)s::text[], %(ids)s::text[]) AS f(type, id))
             SELECT src_type, src_id, dst_type, dst_id, kind,
               CASE WHEN bool_or(basis='inferred') THEN 'inferred' ELSE min(basis) END AS basis,
               count(*) AS records,
               count(*) FILTER (WHERE basis='inferred') AS inferred_records, sum(amount) AS amount, max(measure) AS measure
-            FROM graph_record WHERE ((src_type, src_id) IN (SELECT type, id FROM f)
+            FROM near WHERE ((src_type, src_id) IN (SELECT type, id FROM f)
               OR (dst_type, dst_id) IN (SELECT type, id FROM f)) AND {IN_YEAR}
             GROUP BY 1, 2, 3, 4, 5 ORDER BY sum(amount) DESC NULLS LAST, 1, 2, 3, 4, 5""",
                      dict(types=[n[0] for n in frontier], ids=[n[1] for n in frontier], year=year))
@@ -200,9 +222,11 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
     """Every source record or review behind one relationship."""
     result = rows(conn, f"""SELECT g.basis, g.on_date, g.amount, g.measure, g.rationale, count(*) OVER () AS total_records,
           p.source, p.record_type, p.native_id, p.revision, p.payload_sha256, p.retrieved_at,
-          coalesce(p.public_url, r.evidence_url) AS public_url, CASE WHEN r.id IS NOT NULL THEN 'a reviewer' END AS reviewer, r.decided_at
+          coalesce(p.public_url, r.evidence_url) AS public_url, CASE WHEN r.id IS NOT NULL THEN 'a reviewer' END AS reviewer, coalesce(r.decided_at, v.decided_at) AS decided_at,
+          v.locator, v.evidence_url AS text_url
         FROM graph_record g LEFT JOIN provenance p ON p.id=g.evidence
         LEFT JOIN mapping_review r ON r.id=g.review_id
+        LEFT JOIN law_link_review v ON v.id=g.law_review_id
         WHERE (src_type, src_id, dst_type, dst_id, kind)=(%(st)s, %(si)s, %(dt)s, %(di)s, %(k)s) AND {IN_YEAR}
         ORDER BY on_date, p.native_id LIMIT %(limit)s OFFSET %(offset)s""",
                   dict(st=src_type, si=src_id, dt=dst_type, di=dst_id, k=kind, year=year, limit=limit, offset=offset))

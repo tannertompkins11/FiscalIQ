@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 import sys
 
-from . import congress, db, entities, fec, ingest, lda, spending
+from . import congress, db, entities, fec, ingest, laws, lda, spending
 from .transport import HttpTransport
+
+
+LAW_DECISIONS = {"approve-law": "approved", "reject-law": "rejected", "withdraw-law": "withdrawn"}
 
 
 def _write(sample, directory, name):
@@ -44,6 +47,10 @@ def main(argv=None):
     p.add_argument("uei"), p.add_argument("start", type=date.fromisoformat), p.add_argument("end", type=date.fromisoformat), p.add_argument("directory")
     p = sub.add_parser("capture-funding", help="federal accounts behind given awards, or behind approved awards without any")
     p.add_argument("directory"), p.add_argument("awards", nargs="*")
+    p = sub.add_parser("capture-fund-codes", help="laws named by fund codes, and the accounts under given codes or those on approved awards")
+    p.add_argument("directory"), p.add_argument("codes", nargs="*")
+    p = sub.add_parser("capture-laws", help="enactment of public laws such as 117-58, or of those named on approved awards")
+    p.add_argument("directory"), p.add_argument("laws", nargs="*")
     p = sub.add_parser("ingest", help="load a staging file")
     p.add_argument("file", type=Path)
     p = sub.add_parser("add-organization")
@@ -59,7 +66,13 @@ def main(argv=None):
             p.add_argument("--to", dest="valid_to", type=date.fromisoformat)
     p = sub.add_parser("revoke")
     p.add_argument("review_id", type=int)
-    for name in ("approve", "reject", "revoke"):
+    sub.add_parser("law-queue", help="list law-to-account links awaiting a decision")
+    for name in LAW_DECISIONS:
+        p = sub.add_parser(name)
+        p.add_argument("fund_code"), p.add_argument("law_id"), p.add_argument("federal_account")
+        if name == "approve-law":
+            p.add_argument("--locator", required=True, help="section and page of the enacted text, e.g. 'Div. J, title III, 135 Stat. 1370'")
+    for name in ("approve", "reject", "revoke", *LAW_DECISIONS):
         p = sub.choices[name]
         p.add_argument("--reviewer", required=True), p.add_argument("--evidence-url", required=True), p.add_argument("--rationale", required=True)
     sub.add_parser("reconcile", help="compare SQL totals with an independent pandas calculation")
@@ -107,6 +120,21 @@ def main(argv=None):
             raise SystemExit("No approved awards are waiting")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         _write(spending.capture_funding(awards, HttpTransport()), args.directory, f"funding-{stamp}-{len(awards)}")
+    elif args.command in ("capture-fund-codes", "capture-laws"):
+        wanted = args.codes if args.command == "capture-fund-codes" else args.laws
+        if not wanted:
+            with db.connect(read_only=True) as conn:
+                wanted = [r["id"] for r in conn.execute(
+                    "SELECT DISTINCT fund_code AS id FROM funding_line WHERE fund_code IS NOT NULL ORDER BY 1 LIMIT 20"
+                    if args.command == "capture-fund-codes" else
+                    """SELECT DISTINCT law_id AS id FROM fund_code_law JOIN funding_line USING (fund_code)
+                       WHERE law_id NOT IN (SELECT law_id FROM enacted_law) ORDER BY 1 LIMIT 50""")]
+        if not wanted:
+            raise SystemExit("Nothing on approved awards is waiting")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        run = laws.capture_codes if args.command == "capture-fund-codes" else laws.capture_laws
+        # The source computes an account listing on first request, which can take over a minute.
+        _write(run(wanted, HttpTransport(timeout=120)), args.directory, f"{args.command[8:]}-{stamp}")
     elif args.command == "ingest":
         sample = json.loads(args.file.read_text(encoding="utf-8"))
         print(ingest.load(ingest.from_usaspending(sample) if "candidates" in sample else sample))
@@ -120,7 +148,7 @@ def main(argv=None):
                 print(reconcile.export(conn, args.directory))
             else:
                 diff = reconcile.differences(conn)
-                accounts = reconcile.funding_differences(conn)
+                accounts = reconcile.funding_differences(conn) + reconcile.law_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
                     return 0
@@ -135,6 +163,14 @@ def main(argv=None):
             elif args.command == "queue":
                 for r in entities.queue(conn):
                     print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", r["score"] or "", sep="\t")
+            elif args.command == "law-queue":
+                for r in laws.queue(conn):
+                    print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"], sep="\t")
+            elif args.command in LAW_DECISIONS:
+                _confirm(args.federal_account)
+                print("Review", laws.decide(conn, fund_code=args.fund_code, law_id=args.law_id, federal_account=args.federal_account,
+                                            decision=LAW_DECISIONS[args.command], locator=getattr(args, "locator", None), reviewer=args.reviewer,
+                                            evidence_url=args.evidence_url, rationale=args.rationale))
             elif args.command == "revoke":
                 _confirm(str(args.review_id))
                 print("Review", entities.revoke(conn, args.review_id, reviewer=args.reviewer, evidence_url=args.evidence_url, rationale=args.rationale))

@@ -6,13 +6,13 @@ type Edge = {src_type:string,src_id:string,dst_type:string,dst_id:string,kind:st
   records:number,inferred_records:number,amount:string|null,measure:string|null}
 type Graph = {nodes:Node[],edges:Edge[],truncated:boolean}
 type Proof = {basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
-  native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null}
+  native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null,locator:string|null,text_url:string|null}
 
 const types:Record<string,string> = {organization:"Organization",recipient:"Contract recipient",lda_client:"Lobbying client",committee:"Political committee",
-  agency:"Awarding agency",issue:"Lobbying issue",bill:"Bill",congressional_committee:"Congressional committee",award:"Contract award",federal_account:"Federal account"}
+  agency:"Awarding agency",issue:"Lobbying issue",bill:"Bill",congressional_committee:"Congressional committee",award:"Contract award",federal_account:"Federal account",law:"Enacted law"}
 const kinds:Record<string,string> = {same_entity:"is the same entity as",subsidiary:"owns",connected_pac:"is connected to",contract_obligation:"received obligations from",
   reported_issue:"reported lobbying on",cited_bill:"lobbying reports cite",referred_to:"was referred to",pac_contribution:"contributed to",
-  holds_award:"holds",account_funding:"was funded by"}
+  holds_award:"holds",account_funding:"was funded by",became_law:"became",law_account:"designated money in",law_funding:"used money designated by"}
 const W=178,H=46,COL=286,ROW=58
 const nodeKey=(type:string,id:string)=>type+"|"+id
 const src=(e:Edge)=>nodeKey(e.src_type,e.src_id),dst=(e:Edge)=>nodeKey(e.dst_type,e.dst_id)
@@ -88,7 +88,7 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
       {picked.basis==="documented"&&picked.inferred_records>0&&<p>{picked.inferred_records} of {picked.records} records rely on an assumption, noted below.</p>}
       {proof.error&&<p role="alert" className="problem">Evidence could not be loaded. {proof.error}</p>}
       {proof.data&&<div className="scroll"><table><thead><tr><th>Date</th><th>Basis</th><th>What the record shows</th><th>Amount</th><th>Origin</th></tr></thead><tbody>
-        {proof.data.map((p,i)=><tr key={i}><td className="date">{p.on_date??p.decided_at?.slice(0,10)??"Undated"}</td><td>{p.basis}</td><td>{p.rationale}</td><td>{p.amount===null?"—":usd(p.amount)}</td>
+        {proof.data.map((p,i)=><tr key={i}><td className="date">{p.on_date??p.decided_at?.slice(0,10)??"Undated"}</td><td>{p.basis}</td><td>{p.rationale}{p.locator&&p.text_url&&<><br/><span>Reviewed against the law text: {p.locator} </span><Link url={p.text_url}/></>}</td><td>{p.amount===null?"—":usd(p.amount)}</td>
           <td>{p.reviewer?<>Approved by {p.reviewer} </>:<>{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>SHA-256 {p.payload_sha256?.slice(0,10)}… · retrieved {p.retrieved_at?.slice(0,10)}</span><br/></>}<Link url={p.public_url}/></td></tr>)}</tbody></table>
         {proof.data[0].total_records>proof.data.length&&<p>Showing {proof.data.length} of {proof.data[0].total_records} records.</p>}</div>}
     </section>}

@@ -21,6 +21,9 @@ with sync_playwright() as p:
     # Program funding stays apart from calendar-year totals, and a capture gap is stated next to the number.
     page.locator(".funding tbody tr").first.wait_for()
     assert "does not say which contract action" in page.locator(".funding").inner_text()
+    # A law appears only with a reviewed link, and money without one stays visible.
+    page.locator(".laws .pair").first.wait_for()
+    assert "does not show why an award was made" in page.locator(".laws").inner_text()
     page.get_by_text("Full coverage").wait_for()
     page.locator(".rank", has_text="Arcwell Union").click()
     page.get_by_text("Complete award listings cover 273 of 365 days.").wait_for()
@@ -28,6 +31,7 @@ with sync_playwright() as p:
         page.screenshot(path=f"{SHOTS}/overview.png", full_page=True)
     page.locator(".rank", has_text="Meridian Vale").click()
     page.get_by_label("Calendar year").select_option("2024")
+    page.locator(".laws tbody tr", has_text="P.L. 118-9901").wait_for()
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
     count = page.locator(".node").count()
@@ -38,6 +42,8 @@ with sync_playwright() as p:
     page.locator(".node", has_text="Federal account").first.wait_for()
     page.locator('.edge[aria-label*="was funded by"]').first.press("Enter")
     page.get_by_text("The source does not say which contract action it funded.").first.wait_for()
+    page.locator('.edge[aria-label*="used money designated by"]').first.press("Enter")
+    page.get_by_text("Reviewed against the law text").first.wait_for()
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/funding.png", full_page=True)
     page.locator(".edge.inferred").first.press("Enter")

@@ -36,10 +36,10 @@ class _NoRedirect(HTTPRedirectHandler):
 class HttpTransport:
     """Read allowlisted hosts. A body is sent as a JSON POST query. Keys travel in headers, never in URLs, logs or errors."""
 
-    def __init__(self, attempts=4, sleep=time.sleep, clock=time.monotonic, opener=None):
+    def __init__(self, attempts=4, sleep=time.sleep, clock=time.monotonic, opener=None, timeout=30):
         self.attempts, self.sleep, self.clock = attempts, sleep, clock
         self.open = opener or build_opener(_NoRedirect).open
-        self.last = {}
+        self.last, self.timeout = {}, timeout
 
     def __call__(self, url, body=None):
         parts = urlsplit(url)
@@ -57,7 +57,7 @@ class HttpTransport:
                 self.sleep(wait)
             self.last[parts.netloc] = self.clock()
             try:
-                with self.open(Request(url, data=data, headers=headers), timeout=30) as response:
+                with self.open(Request(url, data=data, headers=headers), timeout=self.timeout) as response:
                     return response.read(MAX_BYTES + 1)
             except HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504) or attempt == self.attempts:

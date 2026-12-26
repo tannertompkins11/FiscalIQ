@@ -107,6 +107,16 @@ def capture_window(uei, start, end, transport):
     return out.result()
 
 
+def _codes(detail):
+    """The award page's own obligations per fund code, kept to check the funding lines."""
+    totals = {}
+    for row in detail.get("account_obligations_by_defc") or []:
+        if row["code"]:
+            require(row["code"] not in totals, "Repeated fund code")
+            totals[row["code"]] = money(row["amount"])
+    return [dict(fund_code=c, obligation=v) for c, v in sorted(totals.items())]
+
+
 def capture_funding(award_ids, transport):
     """Account obligations reported against each award, and the yearly totals of those accounts.
 
@@ -131,14 +141,15 @@ def capture_funding(award_ids, transport):
             require(ACCOUNT.fullmatch(row["federal_account"] or ""), "Funding line lacks a federal account")
             code, name = row["program_activity_code"], row["program_activity_name"]
             key = (row["federal_account"], text(row["account_title"]), code or "", " ".join((name or "").split()),
-                   row["reporting_fiscal_year"], row["reporting_fiscal_month"])
+                   row["reporting_fiscal_year"], row["reporting_fiscal_month"], row.get("disaster_emergency_fund_code") or "")
             # Rows carry no identifier and genuine rows can be identical, so they are summed, never deduplicated.
             lines[key] = lines.get(key, 0) + Decimal(money(row["transaction_obligated_amount"]))
         out.add("award_funding", award_id, page, dict(
             award_id=award_id, recipient_uei=uei, total_obligation=money(detail["total_obligation"]),
             account_obligation=money(detail["total_account_obligation"]),
+            fund_codes=_codes(detail),
             lines=[dict(federal_account=a, account_title=t, program_activity_code=c or None, program_activity_name=n or None,
-                        fiscal_year=y, fiscal_period=p, obligation=money(v)) for (a, t, c, n, y, p), v in sorted(lines.items())]))
+                        fiscal_year=y, fiscal_period=p, obligation=money(v), fund_code=d or None) for (a, t, c, n, y, p, d), v in sorted(lines.items())]))
         wanted |= {(key[0], key[4]) for key in lines if key[4] in FISCAL_YEARS}
     require(len(wanted) <= MAX_ACCOUNT_YEARS, "Request fewer awards")
     for account, year in sorted(wanted):
@@ -148,6 +159,8 @@ def capture_funding(award_ids, transport):
                 or not body["children"] or any(c["budgetary_resources_amount"] is None or c["obligated_amount"] is None
                                                for c in body["children"])):
             out.skip("account_year_not_reported")
+            out.add("account_year_gap", f"{account}:{year}", page, dict(
+                account_year_id=f"{account}:{year}", federal_account=account, fiscal_year=year))
             continue
         totals = {}
         for total, part in (("total_budgetary_resources", "budgetary_resources_amount"),
