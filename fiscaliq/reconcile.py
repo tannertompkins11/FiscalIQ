@@ -107,6 +107,9 @@ def law_funding(conn):
     codes = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code")}
     enacted = {r["law_id"]: r for r in conn.execute("SELECT * FROM enacted_law")}
     listings = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code_listing")}
+    accepted = {r["observed"]: r["latest"] for r in conn.execute("""
+        SELECT observed, max(id) AS latest FROM revision_event WHERE outcome IN ('inserted','revised')
+        GROUP BY observed""")}
     named, opens, reviews, stated, itemized = {}, {}, {}, {}, {}
     for r in conn.execute("SELECT * FROM fund_code_law"):
         named.setdefault(r["fund_code"], []).append(r["law_id"])
@@ -127,7 +130,9 @@ def law_funding(conn):
         law, review, award = enacted[laws[0]], reviews.get((code, laws[0], account)), (r["award_id"], code)
         if (review and review["decision"] == "approved" and review["code_evidence"] == codes[code]
                 and review["law_evidence"] == law["evidence"] and not contested & {codes[code], law["evidence"], listings[code]}
-                and stated.get(award, 0) == itemized[award] and end >= law["enacted_on"]
+                and review["listing_evidence"] == listings[code]
+                and review["source_event"] == max(accepted[k] for k in (codes[code], law["evidence"], listings[code]))
+                and stated.get(award) == itemized[award] and end >= law["enacted_on"]
                 and r["fiscal_year"] >= min(opens[code, account])):
             _add(totals, (org, r["fiscal_year"], laws[0], code, account), r)
     return totals

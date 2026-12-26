@@ -74,7 +74,7 @@ function covered(c:Coverage,metric:Key){
 function Accounts({data,year}:{data:Funding,year:number}){
   const c=data.coverage,gap=c.award_obligation!==null&&c.account_obligation!==null&&+c.award_obligation!==+c.account_obligation
   return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded.</p>
-    {data.accounts.length?<div className="scroll"><table><thead><tr><th>Federal account</th><th>Program activity</th><th>Awards</th><th>Obligated in FY {year}</th><th>Share of account</th></tr></thead>
+    {data.accounts.length?<div className="scroll"><table><thead><tr><th>Federal account</th><th>Program activity</th><th>Awards</th><th>Obligations reported in FY {year}</th><th>Share of account</th></tr></thead>
       <tbody>{data.accounts.map((a,i)=>{const first=data.accounts[i-1]?.federal_account!==a.federal_account
         return <tr key={a.federal_account+a.program_activity_code+a.program_activity_name}><td>{first&&<>{a.account_title}<br/><span>{a.federal_account}{a.agency&&` · ${a.agency}`}</span></>}</td>
           <td>{a.program_activity_name??"Not stated"}</td><td>{a.awards}</td><td>{usd(a.obligation)}</td><td>{first&&(a.account_share===null?"—":`${a.account_share}%`)}</td></tr>})}</tbody></table></div>
@@ -89,8 +89,8 @@ const held:Record<string,string> = {linked:"Linked to one enacted law",no_law_na
   code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records"}
 
 function LawTable({data,year}:{data:Laws,year:number}){
-  return <><p>Agencies tag some money, mostly emergency, disaster and infrastructure funding, with a code that stands for a law. This shows where the money came from. It does not show why an award was made.</p>
-    {data.laws.length?<div className="scroll"><table><thead><tr><th>Law</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th>Obligated in FY {year}</th><th>Law text</th></tr></thead>
+  return <><p>A reviewed fund code links reported award obligations to one enacted law. The amount is what the agency reported for the award, not the amount appropriated by a particular section. It does not show why an award was made.</p>
+    {data.laws.length?<div className="scroll"><table><thead><tr><th>Law</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th>Obligations reported in FY {year}</th><th>Law text</th></tr></thead>
       <tbody>{data.laws.map(l=><tr key={l.law_id+l.fund_code+l.federal_account}><td>{l.law_title}<br/><span>P.L. {l.law_id} · enacted {l.enacted_on}</span></td>
         <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code} · {l.designation}</td><td>{l.awards}</td><td>{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed link to a law for this fiscal year.</p>}
@@ -162,7 +162,7 @@ export function Live({meta}:{meta:Meta}){
       <article className="records funding"><small>PROGRAM FUNDING &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Federal accounts behind the awards</h2>
         {funding.data&&<Accounts data={funding.data} year={year}/>}
       </article>
-      <article className="records laws"><small>ENACTED LAWS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Laws behind the funding</h2>
+      <article className="records laws"><small>ENACTED LAWS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Laws named by agency fund codes</h2>
         {laws.data&&<LawTable data={laws.data} year={year}/>}
       </article></>}
       <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>

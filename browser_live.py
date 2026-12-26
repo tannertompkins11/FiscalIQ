@@ -24,6 +24,7 @@ with sync_playwright() as p:
     # A law appears only with a reviewed link, and money without one stays visible.
     page.locator(".laws .pair").first.wait_for()
     assert "does not show why an award was made" in page.locator(".laws").inner_text()
+    assert "Obligations reported in FY 2025" in page.locator(".funding").inner_text()
     page.get_by_text("Full coverage").wait_for()
     page.locator(".rank", has_text="Arcwell Union").click()
     page.get_by_text("Complete award listings cover 273 of 365 days.").wait_for()
@@ -42,8 +43,12 @@ with sync_playwright() as p:
     page.locator(".node", has_text="Federal account").first.wait_for()
     page.locator('.edge[aria-label*="was funded by"]').first.press("Enter")
     page.get_by_text("The source does not say which contract action it funded.").first.wait_for()
-    page.locator('.edge[aria-label*="used money designated by"]').first.press("Enter")
+    page.locator('.edge[aria-label*="reported a fund code citing"]').first.press("Enter")
     page.get_by_text("Reviewed against the law text").first.wait_for()
+    sources = page.locator(".proof details").first
+    sources.locator("summary").click()
+    assert all(label in sources.inner_text() for label in ("Code definition", "Account listing", "Enactment"))
+    assert sources.locator('span[title^="https://example.invalid/"]').count() == 3
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/funding.png", full_page=True)
     page.locator(".edge.inferred").first.press("Enter")

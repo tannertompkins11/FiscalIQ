@@ -71,6 +71,7 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("fund_code"), p.add_argument("law_id"), p.add_argument("federal_account")
         if name == "approve-law":
+            p.add_argument("--source-event", required=True, type=int, help="last column from law-queue")
             p.add_argument("--locator", required=True, help="section and page of the enacted text, e.g. 'Div. J, title III, 135 Stat. 1370'")
     for name in ("approve", "reject", "revoke", *LAW_DECISIONS):
         p = sub.choices[name]
@@ -165,11 +166,12 @@ def main(argv=None):
                     print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", r["score"] or "", sep="\t")
             elif args.command == "law-queue":
                 for r in laws.queue(conn):
-                    print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"], sep="\t")
+                    print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"], r["source_event"], sep="\t")
             elif args.command in LAW_DECISIONS:
                 _confirm(args.federal_account)
                 print("Review", laws.decide(conn, fund_code=args.fund_code, law_id=args.law_id, federal_account=args.federal_account,
-                                            decision=LAW_DECISIONS[args.command], locator=getattr(args, "locator", None), reviewer=args.reviewer,
+                                            decision=LAW_DECISIONS[args.command], expected_event=getattr(args, "source_event", None),
+                                            locator=getattr(args, "locator", None), reviewer=args.reviewer,
                                             evidence_url=args.evidence_url, rationale=args.rationale))
             elif args.command == "revoke":
                 _confirm(str(args.review_id))

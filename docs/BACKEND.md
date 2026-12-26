@@ -36,9 +36,11 @@ python -m fiscaliq capture-funding ../private_evidence                          
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of the laws those codes name
 python -m fiscaliq law-queue
-python -m fiscaliq approve-law Z 117-58 000-0000 --locator "Div. J, title III" --reviewer "Full Name" --evidence-url https://www.govinfo.gov/... --rationale "..."
+python -m fiscaliq approve-law CODE LAW ACCOUNT --source-event EVENT --locator "Section and page" --reviewer "Full Name" --evidence-url URL --rationale "Evidence for this association"
 python -m fiscaliq reconcile
 ```
+
+For `approve-law`, copy the code, law, account and final event number from the same `law-queue` row. Check the actual text and supply the matching GovInfo public law PDF or HTML package URL or the Congress.gov public law PDF. An optional PDF page fragment such as `#page=3` is accepted. If the source changes, check the new queue and repeat the review. Legacy approvals from migration 0007 need fresh review. See [the audit](AUDIT_DEC26.md).
 
 Keys are read from `LDA_API_KEY`, `FEC_API_KEY` and `CONGRESS_API_KEY`, and sent only as request headers. FEC and Congress.gov require a free api.data.gov key. LDA works without one at a lower rate.
 
@@ -62,7 +64,7 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 - the reporting period is not before enactment or before the account opened
 - a person has reviewed the enacted text and recorded the section
 
-Anything else is held, with its reason shown. Titles are never matched. A review is tied to the exact source revisions the reviewer saw, and reopens if either changes.
+Anything else is held, with its reason shown. Titles are never matched. Approval is tied to the code definition, account listing and enactment revisions. A change to any of them reopens the review, even when a prior version returns. The account listing covers the whole code, so a change elsewhere in that listing also triggers review.
 
 **Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding and law links each have their own second calculation.
 

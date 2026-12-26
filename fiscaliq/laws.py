@@ -111,20 +111,23 @@ def capture_laws(law_ids, transport):
 
 def queue(conn):
     """Links behind approved awards that need a decision, largest first."""
-    return conn.execute("""SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status,
+    return conn.execute("""SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status, l.source_event,
           count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation
         FROM law_account_link l JOIN funding_line f USING (fund_code, federal_account)
-        WHERE l.status IN ('awaiting_review', 'review_outdated') GROUP BY 1, 2, 3, 4, 5, 6, 7
+        WHERE l.status IN ('awaiting_review', 'review_outdated') GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
         ORDER BY sum(abs(f.obligation)) DESC, 1, 3""").fetchall()
 
 
 def decide(conn, *, fund_code, law_id, federal_account, decision, reviewer, evidence_url, rationale,
-           locator=None, role="reviewer"):
+           locator=None, role="reviewer", expected_event=None):
     """Record a decision against the exact source revisions now loaded. The database enforces what is allowed."""
-    link = conn.execute("""SELECT code_evidence, law_evidence FROM law_account_link
+    link = conn.execute("""SELECT code_evidence, law_evidence, evidence, source_event FROM law_account_link
         WHERE (fund_code, law_id, federal_account) = (%s, %s, %s)""", (fund_code, law_id, federal_account)).fetchone()
     require(link, "No source record states this link")
+    require(expected_event is None or expected_event == link["source_event"], "Source changed. Recheck the review queue")
     return conn.execute("""INSERT INTO law_link_review(fund_code, law_id, federal_account, decision, locator, evidence_url,
-          rationale, reviewer_id, code_evidence, law_evidence) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+          rationale, reviewer_id, code_evidence, law_evidence, listing_evidence, source_event)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                         (fund_code, law_id, federal_account, decision, locator, evidence_url, rationale,
-                         _reviewer(conn, reviewer, role), link["code_evidence"], link["law_evidence"])).fetchone()["id"]
+                         _reviewer(conn, reviewer, role), link["code_evidence"], link["law_evidence"],
+                         link["evidence"], link["source_event"])).fetchone()["id"]

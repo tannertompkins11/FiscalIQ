@@ -223,7 +223,13 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
     result = rows(conn, f"""SELECT g.basis, g.on_date, g.amount, g.measure, g.rationale, count(*) OVER () AS total_records,
           p.source, p.record_type, p.native_id, p.revision, p.payload_sha256, p.retrieved_at,
           coalesce(p.public_url, r.evidence_url) AS public_url, CASE WHEN r.id IS NOT NULL THEN 'a reviewer' END AS reviewer, coalesce(r.decided_at, v.decided_at) AS decided_at,
-          v.locator, v.evidence_url AS text_url
+          v.locator, v.evidence_url AS text_url,
+          CASE WHEN v.id IS NOT NULL THEN (
+            SELECT jsonb_agg(jsonb_build_object('record_type', s.record_type, 'native_id', s.native_id,
+                'source', s.source, 'revision', s.revision, 'retrieved_at', s.retrieved_at,
+                'payload_sha256', s.payload_sha256, 'public_url', s.public_url) ORDER BY s.record_type)
+            FROM provenance s WHERE s.id IN (v.code_evidence, v.law_evidence, v.listing_evidence)
+          ) END AS support
         FROM graph_record g LEFT JOIN provenance p ON p.id=g.evidence
         LEFT JOIN mapping_review r ON r.id=g.review_id
         LEFT JOIN law_link_review v ON v.id=g.law_review_id

@@ -184,6 +184,8 @@ class LinkTests(ApiCase):
             for row in page.get("results", []):
                 row["children"][0]["code"] = row["children"][0]["code"].replace("-X-", "-2025/2026-")
         ingest.load(later(laws.capture_codes(["XA"], changed(opens))), self.dsn)
+        self.assertIn("review_outdated", self.statuses("meridian-vale", 2024))
+        self.decide()
         self.assertIn("outside_period", self.statuses("meridian-vale", 2024))
         self.assertIn("linked", self.statuses("meridian-vale", 2025))
         self.linked()
@@ -276,5 +278,7 @@ class ProductionTests(DatabaseCase):
         for url in (URL, "https://example.com/", "https://www.govinfo.gov.example.com/"):
             with self.assertRaisesRegex(psycopg.errors.RaiseException, "official"):
                 approve(url)
-        approve("https://www.govinfo.gov/content/pkg/x")
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, "official"):
+            approve("https://www.govinfo.gov/content/pkg/x")
+        approve("https://www.govinfo.gov/content/pkg/PLAW-118publ9901/pdf/PLAW-118publ9901.pdf")
         self.assertEqual(self.one("SELECT count(*) FROM graph_record WHERE kind='law_account'"), 1)
