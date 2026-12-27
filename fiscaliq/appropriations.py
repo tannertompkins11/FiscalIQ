@@ -19,10 +19,12 @@ from .transport import Capture, money, require, text
 TEXT_URL = "https://www.govinfo.gov/content/pkg/{0}/html/{0}.htm"
 PAGE = re.compile(r"\[\[Page (?:(\d+ STAT\. \d+)|[^\]]*)\]\]")
 NOTE = re.compile(r"<<NOTE:.*?>>", re.S)
-DOLLARS = re.compile(r"\$(\d[\d,]*(?:\.\d+)?)(?!\d)(\s+(?:million|billion|trillion))?")
+# Require the complete token. A comma introducing a clause is not a thousands separator.
+DOLLARS = re.compile(r"\$((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)"
+                     r"(?!\w|[.,]\d|\s+(?:hundred|thousand|million|billion|trillion|[kmbt])\b)", re.I)
 # An amount introduced this way is part of, or a cap within, another amount.
 WITHIN = re.compile(r"(?:of which|not to exceed|not more than|not less than|no less than|up to|at least|including|in excess of)"
-                    r"(?:\s+(?:not to exceed|not more than|not less than|no less than|up to|at least|approximately))?\s*$")
+                    r"(?:\s+(?:not to exceed|not more than|not less than|no less than|up to|at least|approximately))?\s*$", re.I)
 YEAR = re.compile(r"for the fiscal year ending September 30, (\d{4})")
 REMAINS = re.compile(r"\bremains? available\b(?:\s+(until expended|until September 30, (\d{4})))?")
 ADVANCE = re.compile(r"\bbecomes? available\b|\bavailable (?:on|beginning(?: on)?) October 1\b")
@@ -61,20 +63,28 @@ def _blocks(raw, law_id):
 def _terms(paragraph, year):
     """The amount and period one paragraph states, or why they cannot be told apart from others."""
     main = re.split(r"[:,;.]\s*Provided\b", paragraph)[0]
-    amounts, scaled = [], False
+    amounts, matched = [], 0
+    total_start = 0
     for match in DOLLARS.finditer(main):
-        scaled |= bool(match[2])
+        digits = match[1].replace(",", "")
+        if len(digits.partition(".")[0]) > 16 or not digits.strip("0."):
+            continue  # Outside the positive numeric(18,2) range of law_provision.
+        matched += 1
         if not WITHIN.search(main[:match.start()]):
-            amounts.append(match[1].replace(",", ""))
+            total_start = match.start()
+            amounts.append(digits)
     periods = {(m[1] and (m[2] or "expended")) for m in REMAINS.finditer(paragraph)}
-    part = main.find("of which")
-    split = len(periods) > 1 or None in periods or (
-        periods and (not REMAINS.search(main) or 0 <= part < REMAINS.search(main).start()))
+    # A period attached to a carve-out cannot be assigned to the entire account.
+    period = REMAINS.search(main)
+    part = period and re.search(r"\b(?:of which|including)\b", main[total_start:period.start()], re.I)
+    unparsed = re.search(r"\bavailable\b", REMAINS.sub("", paragraph), re.I)
+    split = unparsed or len(periods) > 1 or None in periods or (
+        periods and (not period or period.start() < total_start or part))
     last = next(iter(periods), None)
     no_year = last == "expended"
     # With no period stated, an annual act's money can be obligated only in its own fiscal year.
     last_year = None if no_year else int(last) if last else year
-    held = ("advance" if ADVANCE.search(paragraph) else "several_amounts" if len(amounts) != 1 or scaled
+    held = ("advance" if ADVANCE.search(paragraph) else "several_amounts" if len(amounts) != 1 or matched != main.count("$")
             else "several_periods" if split else "fiscal_year_not_stated" if year is None
             else "several_periods" if last_year is not None and last_year < year else None)
     if held:
@@ -98,7 +108,7 @@ def provisions(raw, law_id):
             if previous:
                 agency = heading
             heading, previous = content, True
-        elif OPENING.match(content) and DOLLARS.search(content):
+        elif OPENING.match(content) and "$" in content:
             previous = False
             if not heading or not page:
                 skipped["heading_not_recognized"] += 1
@@ -116,7 +126,7 @@ def provisions(raw, law_id):
             if match := YEAR.search(content):
                 year = int(match[1])
                 act_year = year if division is None else act_year
-            if DOLLARS.search(content):
+            if "$" in content:
                 skipped["amount_outside_an_account_paragraph"] += 1
             # A heading never carries past other text, so it cannot be attached to the wrong paragraph.
             heading, previous = None, False

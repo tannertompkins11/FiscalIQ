@@ -78,10 +78,14 @@ class IdentityTests(ReviewerCase):
         with self.assertRaisesRegex(psycopg.errors.RaiseException, "own login"), db.connect(self.dsn) as conn:
             self.approve(conn)
         with db.connect(self.dsn) as conn:
-            self.approve(conn, reviewer="Other Person")  # Still allowed, and visibly unauthenticated.
-        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='unauthenticated_reviews'"), 1)
+            conn.execute("INSERT INTO reviewer(name, role) VALUES ('Other Person', 'reviewer')")
         with self.assertRaisesRegex(psycopg.errors.RaiseException, "another reviewer"):
             self.as_reviewer(lambda c: self.approve(c, reviewer="Other Person", decision="rejected", relation=None, valid_from=None))
+
+    def test_unenrolled_approval_cannot_enter_totals(self):
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, "authenticated"), db.connect(self.dsn) as conn:
+            self.approve(conn, reviewer="Other Person")
+        self.assertEqual(self.one("SELECT count(*) FROM contract_action"), 0)
 
     def test_a_reviewer_cannot_forge_or_load(self):
         for statement in ("INSERT INTO approved_mapping SELECT * FROM approved_mapping", "UPDATE award_action SET obligation=1", "DELETE FROM provenance",
@@ -114,6 +118,12 @@ class IdentityTests(ReviewerCase):
 
 
 class ResolutionTests(ReviewerCase):
+    def test_missing_comparison_cannot_settle_a_conflict(self):
+        self.load("5.00", "-9.00")
+        with self.assertRaisesRegex(ValueError, "Compare"):
+            self.resolve("-9.00", seen=None)
+        self.assertEqual(self.one("SELECT count(*) FROM contested_resolution"), 0)
+
     def test_keeping_the_accepted_content(self):
         self.load("5.00", "9.00")
         self.assertEqual(self.state(), ("5.00", True))

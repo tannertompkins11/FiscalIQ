@@ -10,6 +10,7 @@ from fiscaliq import db, ingest, laws, reconcile, spending, synthetic
 from fiscaliq.api import app
 from fiscaliq.records import AwardFunding, revision
 from .support import DatabaseCase
+from .test_reviewers import ReviewerCase
 from .test_api import ApiCase
 from .test_database import URL
 from .test_funding import AWARD, by_type, edited
@@ -263,8 +264,8 @@ class LinkTests(ApiCase):
         self.assertIsNotNone(self.get(path, fiscal_year=2024)["accounts"][0]["account_share"])
 
 
-class ProductionTests(DatabaseCase):
-    kind = "production"
+class ProductionTests(ReviewerCase):
+
 
     def test_official_text_is_required_and_nothing_is_linked_without_review(self):
         ingest.load(laws.capture_codes(["XA"], synthetic._laws), self.dsn)
@@ -273,9 +274,11 @@ class ProductionTests(DatabaseCase):
         self.assertEqual(self.one("SELECT count(*) FROM graph_record WHERE kind='law_account'"), 0)
 
         def approve(url):
-            with db.connect(self.dsn) as conn:
-                laws.decide(conn, **LINK, decision="approved", reviewer="Fictional Reviewer", locator="Section 1",
+            def submit(conn):
+                laws.decide(conn, **LINK, decision="approved", reviewer="Fictional Person", locator="Section 1",
                             evidence_url=url, rationale="Fictional decision")
+            self.as_reviewer(submit)
+
         for url in (URL, "https://example.com/", "https://www.govinfo.gov.example.com/"):
             with self.assertRaisesRegex(psycopg.errors.RaiseException, "official"):
                 approve(url)

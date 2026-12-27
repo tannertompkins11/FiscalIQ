@@ -50,7 +50,7 @@ def resolve(conn, *, record_type, native_id, keep, reviewer, evidence_url, ratio
     `seen` lists the revisions the reviewer compared. A content that arrived since then stops the decision."""
     item = next((c for c in contested(conn) if (c["record_type"], c["native_id"]) == (record_type, native_id)), None)
     require(item, "This record is not contested")
-    require(seen is None or set(seen) == {c["revision"] for c in item["contents"]}, "Source changed. Compare the contents again")
+    require(seen is not None and set(seen) == {c["revision"] for c in item["contents"]}, "Source changed. Compare the contents again")
     kept = [c["id"] for c in item["contents"] if len(keep) >= 8 and c["revision"].startswith(keep)]
     require(len(kept) == 1, "Name one of the competing revisions")
     return conn.execute("""INSERT INTO contested_resolution(accepted, kept, rejected, basis, order_at, evidence_url, rationale, reviewer_id)

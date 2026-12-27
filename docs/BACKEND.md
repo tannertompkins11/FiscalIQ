@@ -48,7 +48,7 @@ python -m fiscaliq reconcile
 
 ### Reviewers with their own login
 
-Appropriation links and contested-record decisions need an authenticated reviewer in a production database. Create an ordinary PostgreSQL login with a password or other real authentication, then enroll it as the database owner:
+All new mapping, fund-code, appropriation and contested-record decisions need an authenticated reviewer in a production database. Create an ordinary PostgreSQL login with a password or other real authentication, then enroll it as the database owner:
 
 ```sh
 python -m fiscaliq enroll-reviewer "Full Name" their_login    # repeat after each upgrade to refresh rights
@@ -93,7 +93,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Unclear paragraphs are held.** Several amounts, a portion with its own period, advance appropriations, obligation limits and a missing fiscal year each hold the paragraph with a reason and no amount. If no period is stated, the money is treated as available for the act's own fiscal year only.
 
-**Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Decisions by people who are not enrolled are still accepted for organization mappings and fund-code links, and `/api/meta` counts them.
+**Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Migration 0012 rejects new unenrolled decisions. Check `unauthenticated_reviews` in `/api/meta` for legacy active approvals and re-review them before using any production totals.
 
 **A contested record can be settled, for that moment only.** One decision covers every competing content at one point in the source's order. A third content, or a later sighting, reopens or replaces it.
 
