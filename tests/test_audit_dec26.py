@@ -3,6 +3,7 @@ import psycopg
 
 from fiscaliq import db, ingest, laws, reconcile, spending, synthetic
 from .support import DatabaseCase
+from .test_reviewers import ReviewerCase
 from .test_funding import AWARD, edited
 from .test_laws import LINK, changed, later
 
@@ -89,15 +90,24 @@ class ReviewRevisionTests(DatabaseCase):
             WHERE fiscal_year=2024 AND federal_account='999-0002'"""))
 
 
-class CitationTests(DatabaseCase):
-    kind = "production"
+class CitationTests(ReviewerCase):
+
 
     def test_wrong_law_or_generic_page_is_not_enacted_text(self):
         ingest.load(laws.capture_codes(["XA"], synthetic._laws), self.dsn)
         ingest.load(laws.capture_laws(["118-9901"], synthetic._laws), self.dsn)
+        valid = "https://www.congress.gov/118/plaws/publ9901/PLAW-118publ9901.pdf"
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, "authenticated"):
+            approve(self.dsn, valid)
+
+        def review(url):
+            return self.as_reviewer(lambda conn: laws.decide(
+                conn, **LINK, decision="approved", reviewer="Fictional Person",
+                locator="Section 1", evidence_url=url, rationale="Simulated linkage"))
+
         for url in ("https://www.govinfo.gov/content/pkg/PLAW-118publ9902/pdf/PLAW-118publ9902.pdf",
                     "https://www.congress.gov/", "https://www.govinfo.gov/content/pkg/PLAW-118publ9901/pdf/other.pdf"):
             with self.subTest(url=url), self.assertRaises(psycopg.errors.RaiseException):
-                approve(self.dsn, url)
-        approve(self.dsn, "https://www.govinfo.gov/content/pkg/PLAW-118publ9901/pdf/PLAW-118publ9901.pdf#page=3")
-        approve(self.dsn, "https://www.congress.gov/118/plaws/publ9901/PLAW-118publ9901.pdf")
+                review(url)
+        review("https://www.govinfo.gov/content/pkg/PLAW-118publ9901/pdf/PLAW-118publ9901.pdf#page=3")
+        review("https://www.congress.gov/118/plaws/publ9901/PLAW-118publ9901.pdf")

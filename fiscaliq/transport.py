@@ -1,4 +1,4 @@
-"""Bounded, credential-safe access to official JSON APIs, with a provenance entry per response."""
+"""Bounded, credential-safe access to official APIs and law text, with a provenance entry per response."""
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -16,6 +16,7 @@ HOSTS = {
     "api.open.fec.gov": ("X-Api-Key", "", "FEC_API_KEY", 0.5),
     "api.congress.gov": ("X-Api-Key", "", "CONGRESS_API_KEY", 0.8),
     "api.usaspending.gov": (None, "", None, 0.2),  # No key exists for this API.
+    "www.govinfo.gov": (None, "", None, 1.0),  # Enacted law text only.
 }
 
 
@@ -45,7 +46,7 @@ class HttpTransport:
         parts = urlsplit(url)
         require(parts.scheme == "https" and parts.netloc in HOSTS, "Host is not an allowlisted source")
         header, prefix, variable, interval = HOSTS[parts.netloc]
-        headers = {"Accept": "application/json", "User-Agent": "FiscalIQ-research"}
+        headers = {"Accept": "text/html" if parts.netloc == "www.govinfo.gov" else "application/json", "User-Agent": "FiscalIQ-research"}
         data = None if body is None else json.dumps(body).encode()
         if data:
             headers["Content-Type"] = "application/json"
@@ -88,6 +89,22 @@ class Capture:
         """A read-only search whose parameters travel in the body. The body is kept as provenance."""
         return self._read(url, query)
 
+    def get_text(self, url):
+        """A page of official text. Its bytes are hashed as received."""
+        raw = self.transport(url)
+        require(len(raw) <= MAX_BYTES, "Response too large")
+        try:
+            body = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise SourceError("Response is not UTF-8 text") from None
+        return body, self._record(url, raw)
+
+    def _record(self, url, raw, query=None):
+        self.pages.append(dict(public_url=url, retrieved_at=datetime.now(timezone.utc).isoformat(),
+                               payload_sha256=sha256(raw).hexdigest(),
+                               **({} if query is None else dict(request=query))))
+        return len(self.pages) - 1
+
     def _read(self, url, query=None):
         raw = self.transport(url) if query is None else self.transport(url, query)
         require(len(raw) <= MAX_BYTES, "Response too large")
@@ -96,10 +113,7 @@ class Capture:
         except ValueError:
             raise SourceError("Response is not JSON") from None
         require(isinstance(body, dict), "Expected a response object")
-        self.pages.append(dict(public_url=url, retrieved_at=datetime.now(timezone.utc).isoformat(),
-                               payload_sha256=sha256(raw).hexdigest(),
-                               **({} if query is None else dict(request=query))))
-        return body, len(self.pages) - 1
+        return body, self._record(url, raw, query)
 
     def add(self, kind, native_id, page, fields, version=None):
         """`version` is the source's own update time for this record, where it publishes one."""

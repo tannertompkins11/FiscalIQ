@@ -32,7 +32,12 @@ with sync_playwright() as p:
         page.screenshot(path=f"{SHOTS}/overview.png", full_page=True)
     page.locator(".rank", has_text="Meridian Vale").click()
     page.get_by_label("Calendar year").select_option("2024")
-    page.locator(".laws tbody tr", has_text="P.L. 118-9901").wait_for()
+    page.locator(".laws tbody tr", has_text="Simulated Appropriations Act").wait_for()
+    # Enacted amounts are shown for the whole account and never attributed to an award.
+    page.locator(".laws tbody tr", has_text="118 STAT. 9001").wait_for()
+    assert "none of this money is attributed to an award" in page.locator(".laws").inner_text()
+    if SHOTS:
+        page.locator(".laws").screenshot(path=f"{SHOTS}/appropriations.png")
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
     count = page.locator(".node").count()
@@ -51,6 +56,9 @@ with sync_playwright() as p:
     assert sources.locator('span[title^="https://example.invalid/"]').count() == 3
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/funding.png", full_page=True)
+    page.locator(".node", has_text="Enacted law").first.press("Enter")
+    page.locator('.edge[aria-label*="appropriated money to"]').first.press("Enter")
+    page.get_by_text("The law does not state the account").first.wait_for()
     page.locator(".edge.inferred").first.press("Enter")
     page.locator(".proof", has_text="The Congress is assumed").wait_for()
     if SHOTS:

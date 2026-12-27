@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import usaspending
 from pipeline import ORGS, generate
 
-from . import congress, db, entities, fec, ingest, laws, lda, spending
+from . import appropriations, congress, db, entities, fec, ingest, laws, lda, spending
 
 REVIEWER = "Fictional Reviewer"
 AGENCIES = ["Fictional Department A", "Fictional Department B", "Fictional Department C"]
@@ -109,8 +109,8 @@ def _awards(url, body=None):
     elif "/federal_accounts/" in url:
         code, year = urlsplit(url).path.split("/")[-2], int(parse_qs(urlsplit(url).query)["fiscal_year"][0])
         k = int(code[-1])
-        parts = [dict(budgetary_resources_amount=k * 2_000_000_000, obligated_amount=k * 1_500_000_000),
-                 dict(budgetary_resources_amount=500_000_000, obligated_amount=250_000_000)]
+        parts = [dict(name=f"Simulated Account {k}", code=f"999-{year}/{year}-{k:04}-000", budgetary_resources_amount=k * 2_000_000_000, obligated_amount=k * 1_500_000_000),
+                 dict(name=f"Simulated Account {k}", code=f"999-X-{k:04}-000", budgetary_resources_amount=500_000_000, obligated_amount=250_000_000)]
         return json.dumps(dict(federal_account_code=code, fiscal_year=str(year), account_title=f"Simulated Account {k}",
                                parent_agency_name=AGENCIES[k - 1], children=parts,
                                total_budgetary_resources=sum(p["budgetary_resources_amount"] for p in parts),
@@ -153,6 +153,58 @@ def _laws(url, body=None):
     return json.dumps(dict(bill=dict(congress=int(cong), type="S", number="99001", title="Simulated Appropriations Act",
                                      updateDateIncludingText=f"{year}-06-01T00:00:00Z",
                                      laws=[dict(type="Public Law", number=f"{cong}-9901")]))).encode()
+
+
+def _text(url, body=None):
+    """Enacted text in GovInfo's plain-text layout: one-year, no-year and unclear paragraphs, and a page break."""
+    congress_no = re.search(r"PLAW-(\d+)publ", url)[1]
+    year = 2024 if congress_no == "118" else 2025
+    return f"""<html><head><title>Simulated</title></head><body><pre>
+[{congress_no}th Congress Public Law 9901]
+[From the U.S. Government Publishing Office]
+
+[[Page {congress_no} STAT. 9001]]
+
+Public Law {congress_no}-9901
+{congress_no}th Congress
+
+                                 An Act
+
+    Making simulated appropriations. &lt;&lt;NOTE: May 20 - [S. 99001]&gt;&gt; 
+
+    Be it enacted, That the following sums are appropriated for the fiscal year ending September 30, {year}, and for other purposes:
+
+                                 TITLE I
+
+                          FICTIONAL DEPARTMENT
+
+                          simulated account 1
+
+                      (including transfer of funds)
+
+    For simulated expenses, including not to exceed $30,000 for 
+receptions, $2,000,000,000: Provided, That not to exceed $5,000,000 may 
+be used for simulated studies.
+
+                          simulated account 2
+
+    For simulated research, $4,000,000,000, of which 
+
+[[Page {congress_no} STAT. 9002]]
+
+not less than $10,000,000 shall be for simulated grants.
+
+                          simulated account 3
+
+    For simulated construction, $6,000,000,000, to remain available until expended.
+
+                         simulated split account
+
+    For simulated operations, $50,000,000, of which $5,000,000 shall 
+remain available until September 30, {year + 1}.
+
+    Sec. 101. None of the funds may exceed $1,000,000 for simulation.
+</pre></body></html>""".encode()
 
 
 def _filings(year):
@@ -304,6 +356,8 @@ def captures():
     yield _mark(congress.capture(ids, _congress))
     yield _mark(laws.capture_codes(["XA", "XC"], _laws))
     yield _mark(laws.capture_laws(["118-9901", "119-9901"], _laws))
+    yield _mark(appropriations.capture_text(["118-9901", "119-9901"], _text))
+    yield _mark(appropriations.capture_accounts([f"999-{k:04}" for k in (1, 2, 3)], _awards))
 
 
 def seed(dsn=None):
@@ -336,4 +390,11 @@ def seed(dsn=None):
                         reviewer=REVIEWER, locator=f"Simulated title {k}, section 10{k}",
                         evidence_url="https://example.invalid/synthetic/law/118-9901",
                         rationale="Fictional approval for the demo dataset.")
+        # Two paragraphs are linked. The rest stay in the queue, and the third account stays unreviewed.
+        for row in appropriations.queue(conn):
+            if row["law_id"] == "118-9901" and row["same_title"] and row["treasury_account"] in ("999-2024/2024-0001-000", "999-2024/2024-0002-000"):
+                appropriations.decide(conn, law_id=row["law_id"], provision_key=row["provision_key"], treasury_account=row["treasury_account"],
+                                      decision="approved", reviewer=REVIEWER, expected_event=row["source_event"],
+                                      crosswalk_url="https://example.invalid/synthetic/budget-appendix",
+                                      crosswalk_locator="Simulated appendix, page 12", rationale="Fictional approval for the demo dataset.")
     return totals

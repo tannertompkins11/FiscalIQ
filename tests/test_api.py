@@ -33,7 +33,7 @@ class ApiTests(ApiCase):
     def test_meta_names_the_dataset(self):
         meta = self.get("meta")
         self.assertEqual(meta["dataset"], "synthetic")
-        self.assertEqual({s["source"] for s in meta["sources"]}, {"LDA", "FEC", "Congress", "USAspending"})
+        self.assertEqual({s["source"] for s in meta["sources"]}, {"LDA", "FEC", "Congress", "USAspending", "GovInfo"})
         self.assertGreater({q["id"]: q["records"] for q in meta["quality"]}["unmapped_contract_actions"], 0)
 
     def test_totals_and_filters(self):

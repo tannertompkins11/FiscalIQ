@@ -16,6 +16,10 @@ type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,tr
 type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
   awards:number,obligation:string,text_url:string,locator:string}
 type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
+type Appropriation = {law_id:string,provision_key:string,law_title:string,enacted_on:string,heading:string,division:string|null,title:string|null,statute_page:string,
+  excerpt:string,amount:string,first_year:number,last_year:number|null,treasury_account:string,federal_account:string,account_title:string,
+  budgetary_resources:string|null,crosswalk_url:string,crosswalk_locator:string,text_url:string}
+type Appropriations = {fiscal_year:number,appropriations:Appropriation[],accounts:{federal_account:string,account_title:string,linked:boolean}[]}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
 
 const metrics:[Key,string,string][] = [
@@ -98,6 +102,19 @@ function LawTable({data,year}:{data:Laws,year:number}){
       <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{usd(s.obligation)}</b></div>)}</>}</>
 }
 
+function AppropriationTable({data,year}:{data:Appropriations,year:number}){
+  const rest=data.accounts.filter(a=>!a.linked)
+  return <><h3>Appropriations to the same accounts</h3>
+    <p>These amounts were provided to the whole account for every recipient. Award records do not name a Treasury account, so none of this money is attributed to an award.</p>
+    {data.appropriations.length>0&&<div className="scroll"><table><thead><tr><th>Enacted paragraph</th><th>Treasury account</th><th>Available</th><th>Amount enacted</th><th>Account resources in FY {year}</th><th>Evidence</th></tr></thead>
+      <tbody>{data.appropriations.map(a=><tr key={a.law_id+a.provision_key+a.treasury_account}><td title={a.excerpt}>{a.heading}<br/><span>P.L. {a.law_id} · {[a.division,a.title,a.statute_page].filter(Boolean).join(" · ")}</span></td>
+        <td>{a.account_title}<br/><span>{a.treasury_account}</span></td><td>{a.last_year===null?"Until expended":a.first_year===a.last_year?`FY ${a.first_year}`:`FY ${a.first_year}–${a.last_year}`}</td>
+        <td>{usd(a.amount)}</td><td>{a.budgetary_resources===null?"—":usd(a.budgetary_resources)}</td>
+        <td>Law text <Link url={a.text_url}/><br/>{a.crosswalk_locator} <Link url={a.crosswalk_url}/></td></tr>)}</tbody></table></div>}
+    {data.appropriations.length>0&&<p>Account resources can include earlier balances and transfers, so they need not equal the amount enacted.</p>}
+    {rest.length>0&&<p>No reviewed appropriation for {rest.map(a=>`${a.account_title} (${a.federal_account})`).join(", ")}.</p>}</>
+}
+
 export function Live({meta}:{meta:Meta}){
   const [year,Y]=useState(2025),[sector,S]=useState(""),[metric,M]=useState<Key>("obligations")
   const [focus,F]=useState(""),[explore,E]=useState(false)
@@ -112,10 +129,11 @@ export function Live({meta}:{meta:Meta}){
   const coverage=useApi<Coverage[]>(org&&!explore?`/api/organizations/${org.org_id}/coverage`:null)
   const funding=useApi<Funding>(org&&!explore?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
   const laws=useApi<Laws>(org&&!explore?`/api/organizations/${org.org_id}/laws?fiscal_year=${year}`:null)
+  const enacted=useApi<Appropriations>(org&&!explore?`/api/organizations/${org.org_id}/appropriations?fiscal_year=${year}`:null)
   const now=coverage.data?.find(c=>c.year===year),extent=now&&covered(now,metric)
   const label=metrics.find(m=>m[0]===metric)![1]
   const max=Math.max(1,...list.map(o=>+(o[metric]??0)))
-  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error??laws.error
+  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error??laws.error??enacted.error
   return <>
     <header><div><strong><i>▥</i> Fiscal<span>IQ</span></strong><nav>
       {["Overview","Influence Explorer"].map((s,i)=><button key={s} aria-pressed={explore===!!i} onClick={()=>E(!!i)}>{s}</button>)}
@@ -164,6 +182,7 @@ export function Live({meta}:{meta:Meta}){
       </article>
       <article className="records laws"><small>ENACTED LAWS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Laws named by agency fund codes</h2>
         {laws.data&&<LawTable data={laws.data} year={year}/>}
+        {enacted.data&&enacted.data.accounts.length>0&&<AppropriationTable data={enacted.data} year={year}/>}
       </article></>}
       <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>
         <div className="evidence"><section><h3>Sources</h3>{meta.sources.map(s=><div className="pair" key={s.source}><span>{s.source}</span><span>{s.records} records · {s.last_success.slice(0,10)}</span></div>)}</section>

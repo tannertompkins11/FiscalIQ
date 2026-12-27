@@ -83,6 +83,9 @@ def add_organization(conn, org_id, name, sector, aliases=()):
 def _reviewer(conn, name, role):
     name = " ".join(name.split())
     require(" " in name and not AUTOMATED.search(name), "Reviews need the full name of a person")
+    # An enrolled reviewer's own login cannot add names, so look first.
+    if row := conn.execute("SELECT id FROM reviewer WHERE name=%s", (name,)).fetchone():
+        return row["id"]
     conn.execute("INSERT INTO reviewer(name, role) VALUES (%s,%s) ON CONFLICT (name) DO NOTHING", (name, role))
     return conn.execute("SELECT id FROM reviewer WHERE name=%s", (name,)).fetchone()["id"]
 

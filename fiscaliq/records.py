@@ -131,6 +131,47 @@ class EnactedLaw(Projected):
     enacted_on: date
 
 
+class Provision(Projected):
+    """One paragraph of an enacted law that appropriates money. `held` says why its terms are unclear."""
+    provision_key: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
+    position: int
+    division: Text | None
+    title: Text | None
+    agency: Text | None
+    heading: Text
+    statute_page: Annotated[str, StringConstraints(pattern=r"^[0-9]+ STAT\. [0-9]+$")]
+    fiscal_year: int | None
+    amount: Money | None
+    first_year: int | None
+    last_year: int | None
+    no_year: bool
+    held: Literal["fiscal_year_not_stated", "several_amounts", "several_periods", "advance", "limitation"] | None
+    excerpt: Text
+
+
+class LawText(Projected):
+    law_id: LawId
+    provisions: list[Provision]
+
+
+class TreasuryAccount(Projected):
+    """What an account symbol means. Its amounts change monthly and are kept in TreasuryAccountYear."""
+    treasury_account: Text
+    federal_account: Account
+    title: Text
+    agency: Text
+    first_year: int | None
+    last_year: int | None
+
+
+class TreasuryAccountYear(Projected):
+    account_year_id: Text
+    treasury_account: Text
+    fiscal_year: int
+    budgetary_resources: Money
+    obligated: Money
+
+
 class Citation(Projected):
     bill_id: Text
     citation: Text
@@ -216,6 +257,9 @@ TYPES = {
     "account_year_gap": ("USAspending", AccountYearGap, "account_year_gap", "account_year_id", 0),
     "fund_code": ("USAspending", FundCodeRecord, "fund_code", "fund_code", 0),
     "fund_code_listing": ("USAspending", FundCodeListing, "fund_code_listing", "fund_code", 0),
+    "treasury_account": ("USAspending", TreasuryAccount, "treasury_account", "treasury_account", 0),
+    "treasury_account_year": ("USAspending", TreasuryAccountYear, "treasury_account_year", "account_year_id", 0),
+    "law_text": ("GovInfo", LawText, "law_text", "law_id", 0),
     "enacted_law": ("Congress", EnactedLaw, "enacted_law", "law_id", 0),
     "lda_filing": ("LDA", LdaFiling, "lda_filing", "filing_uuid", 0),
     "fec_committee": ("FEC", FecCommittee, "fec_committee", "committee_id", 0),
@@ -231,6 +275,7 @@ CHILDREN = {
                       "fund_codes": ("award_fund_code", lambda v: v.model_dump())},
     "fund_code": {"laws": ("fund_code_law", lambda v: v.model_dump())},
     "fund_code_listing": {"accounts": ("fund_code_account", lambda v: v.model_dump())},
+    "law_text": {"provisions": ("law_provision", lambda v: v.model_dump())},
     "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
                    "citations": ("lda_bill_citation", lambda v: v.model_dump())},
     "bill": {"committees": ("legislation_committee", lambda v: v.model_dump())},

@@ -23,9 +23,15 @@ def _cents(series):
 
 def _contested(conn):
     """Accepted evidence that a different, unorderable observation contradicts."""
-    return {r["id"] for r in conn.execute("""SELECT p.id, p.source_version, p.last_seen_at, e.basis,
+    settled = {(r["kept"], other, r["basis"], r["order_at"]) for r in conn.execute("SELECT * FROM contested_resolution") for other in r["rejected"]}
+    replaced = {}
+    for r in conn.execute("SELECT previous, max(id) AS id FROM revision_event WHERE outcome='revised' GROUP BY previous"):
+        replaced[r["previous"]] = r["id"]
+    return {r["id"] for r in conn.execute("""SELECT p.id, e.id AS event, e.observed, p.source_version, p.last_seen_at, e.basis,
         e.source_version AS version, e.seen_at FROM revision_event e JOIN provenance p ON p.id=e.previous WHERE e.outcome='conflict'""")
-            if (r["version"] == r["source_version"] if r["basis"] == "source_version" else r["seen_at"] == r["last_seen_at"])}
+            if (r["version"] == r["source_version"] if r["basis"] == "source_version" else r["seen_at"] == r["last_seen_at"])
+            and replaced.get(r["id"], 0) < r["event"]
+            and (r["id"], r["observed"], r["basis"], r["version"] if r["basis"] == "source_version" else r["seen_at"]) not in settled}
 
 
 def _actions(conn, contested):
@@ -138,6 +144,40 @@ def law_funding(conn):
     return totals
 
 
+def appropriations(conn):
+    """Enacted amounts in cents by organization, fiscal year, paragraph and Treasury account, rebuilt from source tables."""
+    contested = _contested(conn)
+    texts = {r["law_id"]: r["evidence"] for r in conn.execute("SELECT * FROM law_text")}
+    enacted = {r["law_id"]: r["evidence"] for r in conn.execute("SELECT * FROM enacted_law")}
+    paragraphs = {(r["law_id"], r["provision_key"]): r for r in conn.execute("SELECT * FROM law_provision")}
+    symbols = {r["treasury_account"]: r for r in conn.execute("SELECT * FROM treasury_account")}
+    accepted = {r["observed"]: r["latest"] for r in conn.execute("""SELECT observed, max(id) AS latest FROM revision_event
+        WHERE outcome IN ('inserted','revised') GROUP BY observed""")}
+    reviews = {}
+    for r in conn.execute("SELECT * FROM appropriation_review ORDER BY id"):
+        reviews[r["law_id"], r["provision_key"], r["treasury_account"]] = r  # The latest decision stands.
+    open_years = {}
+    for (law, key, symbol), r in reviews.items():
+        p, a = paragraphs.get((law, key)), symbols.get(symbol)
+        if r["decision"] != "approved" or not p or not a or law not in enacted or p["held"]:
+            continue
+        pins = texts[law], a["evidence"], enacted[law]
+        span = (None, None) if p["no_year"] else (p["first_year"], p["last_year"])
+        if (span == (a["first_year"], a["last_year"]) and pins == (r["text_evidence"], r["account_evidence"], r["law_evidence"])
+                and not contested & set(pins) and r["source_event"] == max(accepted[e] for e in pins)):
+            open_years.setdefault(a["federal_account"], []).append((p, symbol))
+    return {(org, year, p["law_id"], p["provision_key"], symbol): int(p["amount"] * 100)
+            for org, year, account in {k[:3] for k in funding(conn)} for p, symbol in open_years.get(account, ())
+            if p["first_year"] <= year and (p["no_year"] or year <= p["last_year"])}
+
+
+def appropriation_differences(conn):
+    """The same comparison for reviewed appropriation links."""
+    keys = "org_id", "fiscal_year", "law_id", "provision_key", "treasury_account"
+    sql = {tuple(r[k] for k in keys): int(r["amount"] * 100) for r in conn.execute("SELECT * FROM organization_appropriation")}
+    return _unequal(sql, appropriations(conn))
+
+
 def funding_differences(conn):
     """Organization, fiscal year and account totals where the two calculations disagree."""
     sql = {(r["org_id"], r["fiscal_year"], r["federal_account"]): int(r["n"] * 100) for r in conn.execute(
@@ -210,7 +250,7 @@ def export(conn, directory):
     directory = Path(directory).resolve()
     if directory.is_relative_to(db.SQL.parent):
         raise ValueError("Export outside the repository")
-    if len(differences(conn)) or funding_differences(conn) or law_differences(conn):
+    if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")
@@ -223,7 +263,9 @@ def export(conn, directory):
                     migrations={r["name"]: r["sha256"] for r in conn.execute("SELECT name, sha256 FROM schema_migration ORDER BY name")},
                     runs=[r["capture_sha256"] for r in conn.execute("SELECT capture_sha256 FROM ingest_run WHERE status='succeeded' ORDER BY id")],
                     approvals=[r["review_id"] for r in conn.execute("SELECT review_id FROM approved_mapping ORDER BY review_id")],
-                    law_reviews=[r["id"] for r in conn.execute("SELECT id FROM law_link_review ORDER BY id")])
+                    law_reviews=[r["id"] for r in conn.execute("SELECT id FROM law_link_review ORDER BY id")],
+                    appropriation_reviews=[r["id"] for r in conn.execute("SELECT id FROM appropriation_review ORDER BY id")],
+                    resolutions=[r["id"] for r in conn.execute("SELECT id FROM contested_resolution ORDER BY id")])
     (directory / f"{name}.csv").write_text(body, encoding="utf-8")
     (directory / f"{name}.manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return directory / f"{name}.csv"
