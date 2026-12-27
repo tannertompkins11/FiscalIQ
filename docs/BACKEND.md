@@ -37,8 +37,31 @@ python -m fiscaliq capture-fund-codes ../private_evidence                       
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of the laws those codes name
 python -m fiscaliq law-queue
 python -m fiscaliq approve-law CODE LAW ACCOUNT --source-event EVENT --locator "Section and page" --reviewer "Full Name" --evidence-url URL --rationale "Evidence for this association"
+python -m fiscaliq capture-treasury-accounts ../private_evidence                   # Treasury accounts behind approved awards
+python -m fiscaliq capture-law-text ../private_evidence 118-42                     # appropriation paragraphs, from GovInfo
+python -m fiscaliq appropriation-queue                                             # add --account 021-2020 for titles that differ
+python -m fiscaliq approve-appropriation LAW KEY TREASURY_ACCOUNT --source-event EVENT --crosswalk-url URL --crosswalk-locator "Page" --reviewer "Full Name" --rationale "..."
 python -m fiscaliq reconcile
 ```
+
+`capture-laws` must also have loaded the enactment of any law used in the appropriation queue.
+
+### Reviewers with their own login
+
+Appropriation links and contested-record decisions need an authenticated reviewer in a production database. Create an ordinary PostgreSQL login with a password or other real authentication, then enroll it as the database owner:
+
+```sh
+python -m fiscaliq enroll-reviewer "Full Name" their_login    # repeat after each upgrade to refresh rights
+```
+
+The reviewer then connects with that login in `FISCALIQ_DATABASE_URL`:
+
+```sh
+python -m fiscaliq contested
+python -m fiscaliq resolve-contested TYPE ID --keep REVISION --seen REVISION --seen REVISION --reviewer "Full Name" --evidence-url https://... --rationale "..."
+```
+
+If the reviewer chose content other than the one in use, the operator runs `python -m fiscaliq apply-resolutions`. The record stays out of totals until then.
 
 For `approve-law`, copy the code, law, account and final event number from the same `law-queue` row. Check the actual text and supply the matching GovInfo public law PDF or HTML package URL or the Congress.gov public law PDF. An optional PDF page fragment such as `#page=3` is accepted. If the source changes, check the new queue and repeat the review. Legacy approvals from migration 0007 need fresh review. See [the audit](AUDIT_DEC26.md).
 
@@ -66,7 +89,15 @@ The API will not start on a production database unless `FISCALIQ_ALLOW_PRODUCTIO
 
 Anything else is held, with its reason shown. Titles are never matched. Approval is tied to the code definition, account listing and enactment revisions. A change to any of them reopens the review, even when a prior version returns. The account listing covers the whole code, so a change elsewhere in that listing also triggers review.
 
-**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding and law links each have their own second calculation.
+**An annual appropriation is linked by a person, not by a match.** The enacted text states an amount and a period but no account. USAspending states each Treasury account and its period but no law. The database allows a link only when the two periods are identical, the law's enactment is confirmed and the paragraph has one clear amount. The reviewer must then cite an official budget or Treasury source that states the account. A matching title only decides what the queue shows first. The edge is marked reviewed, not documented. Awards name a federal account but never a Treasury account, so no award is linked to an annual appropriation and no share is calculated.
+
+**Unclear paragraphs are held.** Several amounts, a portion with its own period, advance appropriations, obligation limits and a missing fiscal year each hold the paragraph with a reason and no amount. If no period is stated, the money is treated as available for the act's own fiscal year only.
+
+**Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Decisions by people who are not enrolled are still accepted for organization mappings and fund-code links, and `/api/meta` counts them.
+
+**A contested record can be settled, for that moment only.** One decision covers every competing content at one point in the source's order. A third content, or a later sighting, reopens or replaces it.
+
+**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding, law links and appropriation links each have their own second calculation.
 
 ## Measurement rules
 
@@ -77,6 +108,8 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
 | USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
 | Fund codes | Obligations per award, account and law, by fiscal period. Account totals under a code are cumulative since enactment, so they have no fiscal year and are never shown under one. |
+| Enacted amounts | The amount one paragraph provides to a whole account. Never added to, or divided by, obligations. |
+| Treasury accounts | Yearly resources are shown beside the enacted amount for comparison. They can include earlier balances and transfers. |
 | USAspending funding | Account obligations per award, summed by account, program activity and fiscal period. Lines must equal the account total stated on the award. Rows have no identifier and real rows can be identical, so they are added and never deduplicated. Outlays are discarded because they are running totals. |
 
 Lobbyist names, filing descriptions, payee names and individual payees are dropped before anything is written.
@@ -95,10 +128,13 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
 - An award's funding hash covers its detail page. The funding page hashes stay in the capture file, as with bill committees.
-- The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person.
+- The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person. Only an enrolled login does.
+- Reviewer logins protect against mistakes and impersonation, not against the database owner, who can change anything.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
-- Fund codes cover emergency, disaster, wildfire and infrastructure money. Ordinary annual appropriations carry no code that names a law, so most awards have no law link. Never read a missing link as "no law".
-- The reviewer supplies the section of the law. The enacted text itself is not downloaded or parsed.
+- Fund codes cover emergency, disaster, wildfire and infrastructure money. Ordinary annual appropriations carry no code that names a law, so most awards have no law link. A reviewed appropriation reaches the account, never the award. Never read a missing link as "no law".
+- For fund-code links the reviewer supplies the section of the law.
+- The appropriation parser has only read fictional text written in GovInfo's layout, because govinfo.gov could not be reached. Check its first real output against the PDF, paragraph by paragraph.
+- Paragraphs outside a recognized account heading, including general provisions, are counted and not loaded. Rescissions and later amendments to an act are not applied.
 - Budgetary resources include balances carried forward and are not labeled budget authority. The baseline `program_funding` table stays empty.
 - Account data is reported per award. It never identifies a contract action. Fiscal-year funding and calendar-year obligations describe the same commitments, so never add them.
 - The API has no authentication and binds to this machine only.
@@ -143,3 +179,26 @@ Private captures, loaded into a disposable production-kind database. No mapping 
 | Refund field | In 15 of 15 reports with a nonzero value, the OpenFEC field equals the itemized Schedule A line 16 receipts in size. Filers enter those receipts with either sign, so the itemized sign is unreliable. |
 
 The first request for a code's account listing can take over a minute at the source.
+
+## Live check, 27 December 2026
+
+| Check | Result |
+|---|---|
+| Form 3X line 16 | Raw e-filed reports and processed reports come from separate OpenFEC endpoints. In 44 of 44 reports with a nonzero value, each from a different committee, the two agree on line 16 and line 23 to the cent. The raw field has a different name, `fed_candidate_committee_contribution_refunds_period`. No filed form was opened, because fec.gov could not be reached. |
+| Treasury accounts | 6 federal accounts, fiscal years 2023-2025: 99 Treasury accounts loaded, none refused. Reloading one file changed nothing. |
+| Law text | Not retrieved. The network policy blocks govinfo.gov and www.congress.gov. |
+
+## Speed on a large fictional database
+
+`python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container.
+
+| Step | Before migration 0011 | After |
+|---|---|---|
+| Graph, depth 2 | 2.63 | 0.23 |
+| Graph, depth 3 | 3.80 | 1.21 |
+| Graph from a law | 0.79 | 1.00 |
+| Law queue, first and second refresh | 0.59, 0.47 | 0.30, 0.39 |
+| Appropriation queue, first and second refresh | 2.76, 3.25 | 0.69, 1.69 |
+| `/api/meta` | 1.97 | 2.90 |
+
+The queue change also limits the default list to matching titles. `/api/meta` became slower. The API limit is 10 seconds.

@@ -227,7 +227,8 @@ class LinkTests(ApiCase):
     def test_graph_and_evidence(self):
         graph = self.get("graph", type="law", id="118-9901", year=2024)
         self.assertEqual({(e["src_type"], e["dst_type"], e["kind"]) for e in graph["edges"]},
-                         {("bill", "law", "became_law"), ("law", "federal_account", "law_account"), ("award", "law", "law_funding")})
+                         {("bill", "law", "became_law"), ("law", "federal_account", "law_account"), ("award", "law", "law_funding"),
+                          ("law", "federal_account", "appropriation")})
         self.assertNotIn("999-0003", {n["id"] for n in graph["nodes"]})  # Never reviewed.
         ends = ("src_type", "src_id", "dst_type", "dst_id", "kind")
         account = next(e for e in graph["edges"] if e["kind"] == "law_account")

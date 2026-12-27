@@ -111,11 +111,12 @@ def capture_laws(law_ids, transport):
 
 def queue(conn):
     """Links behind approved awards that need a decision, largest first."""
-    return conn.execute("""SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status, l.source_event,
-          count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation
-        FROM law_account_link l JOIN funding_line f USING (fund_code, federal_account)
-        WHERE l.status IN ('awaiting_review', 'review_outdated') GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
-        ORDER BY sum(abs(f.obligation)) DESC, 1, 3""").fetchall()
+    # Each side is built once. Joined directly, the planner can rebuild the links for every funding line.
+    return conn.execute("""WITH l AS MATERIALIZED (SELECT * FROM law_account_link WHERE status IN ('awaiting_review', 'review_outdated')),
+          f AS MATERIALIZED (SELECT fund_code, federal_account, count(DISTINCT award_id) AS awards, sum(obligation) AS obligation,
+            sum(abs(obligation)) AS size FROM funding_line WHERE fund_code IS NOT NULL GROUP BY 1, 2)
+        SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status, l.source_event,
+          f.awards, f.obligation FROM l JOIN f USING (fund_code, federal_account) ORDER BY f.size DESC, 1, 3""").fetchall()
 
 
 def decide(conn, *, fund_code, law_id, federal_account, decision, reviewer, evidence_url, rationale,

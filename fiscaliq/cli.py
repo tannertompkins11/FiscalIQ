@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 import sys
 
-from . import congress, db, entities, fec, ingest, laws, lda, spending
+from . import appropriations, congress, db, entities, fec, ingest, laws, lda, reviewers, spending
 from .transport import HttpTransport
 
 
 LAW_DECISIONS = {"approve-law": "approved", "reject-law": "rejected", "withdraw-law": "withdrawn"}
+APPROPRIATION_DECISIONS = {"approve-appropriation": "approved", "reject-appropriation": "rejected", "withdraw-appropriation": "withdrawn"}
 
 
 def _write(sample, directory, name):
@@ -51,6 +52,10 @@ def main(argv=None):
     p.add_argument("directory"), p.add_argument("codes", nargs="*")
     p = sub.add_parser("capture-laws", help="enactment of public laws such as 117-58, or of those named on approved awards")
     p.add_argument("directory"), p.add_argument("laws", nargs="*")
+    p = sub.add_parser("capture-law-text", help="appropriation paragraphs of public laws such as 118-42, from GovInfo")
+    p.add_argument("directory"), p.add_argument("laws", nargs="+")
+    p = sub.add_parser("capture-treasury-accounts", help="Treasury accounts under given federal accounts, or those behind approved awards")
+    p.add_argument("directory"), p.add_argument("accounts", nargs="*")
     p = sub.add_parser("ingest", help="load a staging file")
     p.add_argument("file", type=Path)
     p = sub.add_parser("add-organization")
@@ -73,7 +78,25 @@ def main(argv=None):
         if name == "approve-law":
             p.add_argument("--source-event", required=True, type=int, help="last column from law-queue")
             p.add_argument("--locator", required=True, help="section and page of the enacted text, e.g. 'Div. J, title III, 135 Stat. 1370'")
-    for name in ("approve", "reject", "revoke", *LAW_DECISIONS):
+    p = sub.add_parser("appropriation-queue", help="list appropriation paragraphs and Treasury accounts awaiting a decision")
+    p.add_argument("--account", help="list every paragraph with the same period for this federal account, not only matching titles")
+    for name in APPROPRIATION_DECISIONS:
+        p = sub.add_parser(name)
+        p.add_argument("law_id"), p.add_argument("provision_key"), p.add_argument("treasury_account")
+        p.add_argument("--source-event", required=True, type=int, help="last column from appropriation-queue")
+        p.add_argument("--reviewer", required=True), p.add_argument("--rationale", required=True)
+        if name == "approve-appropriation":
+            p.add_argument("--crosswalk-url", required=True, help="official budget or Treasury source that states the account")
+            p.add_argument("--crosswalk-locator", required=True, help="page or table in that source")
+    p = sub.add_parser("enroll-reviewer", help="tie a person to their own database login (run as the database owner)")
+    p.add_argument("name"), p.add_argument("login")
+    sub.add_parser("contested", help="show records whose source gave conflicting contents")
+    p = sub.add_parser("resolve-contested", help="choose one content (run with the reviewer's own login)")
+    p.add_argument("record_type"), p.add_argument("native_id")
+    p.add_argument("--keep", required=True, help="revision to keep, from `contested`")
+    p.add_argument("--seen", required=True, action="append", help="every full revision compared, including the one kept; repeat the option")
+    sub.add_parser("apply-resolutions", help="load the contents reviewers chose (run as the operator)")
+    for name in ("approve", "reject", "revoke", "resolve-contested", *LAW_DECISIONS):
         p = sub.choices[name]
         p.add_argument("--reviewer", required=True), p.add_argument("--evidence-url", required=True), p.add_argument("--rationale", required=True)
     sub.add_parser("reconcile", help="compare SQL totals with an independent pandas calculation")
@@ -136,6 +159,19 @@ def main(argv=None):
         run = laws.capture_codes if args.command == "capture-fund-codes" else laws.capture_laws
         # The source computes an account listing on first request, which can take over a minute.
         _write(run(wanted, HttpTransport(timeout=120)), args.directory, f"{args.command[8:]}-{stamp}")
+    elif args.command == "capture-law-text":
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        _write(appropriations.capture_text(args.laws, HttpTransport(timeout=120)), args.directory, f"law-text-{stamp}")
+    elif args.command == "capture-treasury-accounts":
+        wanted = args.accounts
+        if not wanted:
+            with db.connect(read_only=True) as conn:
+                wanted = [r["federal_account"] for r in conn.execute("""SELECT DISTINCT federal_account FROM funding_line f
+                    WHERE NOT EXISTS (SELECT 1 FROM treasury_account a WHERE a.federal_account=f.federal_account) ORDER BY 1 LIMIT 40""")]
+        if not wanted:
+            raise SystemExit("No account behind an approved award is waiting")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        _write(appropriations.capture_accounts(wanted, HttpTransport()), args.directory, f"treasury-accounts-{stamp}")
     elif args.command == "ingest":
         sample = json.loads(args.file.read_text(encoding="utf-8"))
         print(ingest.load(ingest.from_usaspending(sample) if "candidates" in sample else sample))
@@ -149,7 +185,7 @@ def main(argv=None):
                 print(reconcile.export(conn, args.directory))
             else:
                 diff = reconcile.differences(conn)
-                accounts = reconcile.funding_differences(conn) + reconcile.law_differences(conn)
+                accounts = reconcile.funding_differences(conn) + reconcile.law_differences(conn) + reconcile.appropriation_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
                     return 0
@@ -173,6 +209,30 @@ def main(argv=None):
                                             decision=LAW_DECISIONS[args.command], expected_event=getattr(args, "source_event", None),
                                             locator=getattr(args, "locator", None), reviewer=args.reviewer,
                                             evidence_url=args.evidence_url, rationale=args.rationale))
+            elif args.command == "appropriation-queue":
+                for r in appropriations.queue(conn, args.account):
+                    print(r["law_id"], r["provision_key"], r["treasury_account"], r["heading"], r["account_title"], r["amount"], r["first_year"],
+                          r["last_year"] or "no year", r["statute_page"], "same title" if r["same_title"] else "", r["status"], r["source_event"], sep="\t")
+            elif args.command in APPROPRIATION_DECISIONS:
+                _confirm(args.treasury_account)
+                print("Review", appropriations.decide(
+                    conn, law_id=args.law_id, provision_key=args.provision_key, treasury_account=args.treasury_account,
+                    decision=APPROPRIATION_DECISIONS[args.command], expected_event=args.source_event, reviewer=args.reviewer, rationale=args.rationale,
+                    crosswalk_url=getattr(args, "crosswalk_url", None), crosswalk_locator=getattr(args, "crosswalk_locator", None)))
+            elif args.command == "enroll-reviewer":
+                reviewers.enroll(conn, args.name, args.login)
+                print("Enrolled")
+            elif args.command == "contested":
+                for item in reviewers.contested(conn):
+                    print(item["record_type"], item["native_id"], f"cannot be ordered by {item['basis']} at {item['order_at']}")
+                    for c in item["contents"]:
+                        print(" ", c["revision"], "in use" if c["accepted"] else "other", json.dumps(c["differs"]), c["public_url"], sep="\t")
+            elif args.command == "resolve-contested":
+                _confirm(args.native_id)
+                print("Resolution", reviewers.resolve(conn, record_type=args.record_type, native_id=args.native_id, keep=args.keep, seen=args.seen,
+                                                      reviewer=args.reviewer, evidence_url=args.evidence_url, rationale=args.rationale))
+            elif args.command == "apply-resolutions":
+                print(reviewers.apply(conn), "applied")
             elif args.command == "revoke":
                 _confirm(str(args.review_id))
                 print("Review", entities.revoke(conn, args.review_id, reviewer=args.reviewer, evidence_url=args.evidence_url, rationale=args.rationale))
