@@ -128,3 +128,8 @@ summary{cursor:pointer;color:#076863;font-size:14px}
 .timeline .count{text-anchor:middle;font-weight:600;fill:#152f41}
 .timeline .mark:hover .bar{fill:#076962}
 .timeline .mark:hover circle{stroke-width:3}
+.example{margin-top:18px;border-left:4px solid #08776f}
+.chains summary{cursor:pointer;color:#105c62;font-weight:700;padding:10px 0}
+.example>details>summary{font-size:18px}
+.quarter-data{margin:12px 0;border-block:1px solid #dbe5ec}
+.quarter-data th[scope=row]{text-align:left;white-space:nowrap}

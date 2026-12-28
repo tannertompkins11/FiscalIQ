@@ -110,6 +110,50 @@ class ProductionUpgradeTests(UpgradeCase):
                     conn.rollback()
                 self.assertEqual(got, want)
 
+    def test_open_ended_review_needs_every_day_and_an_unbounded_tail(self):
+        legacy = self.legacy()
+        self.upgrade()
+        first = self.as_reviewer(lambda c: self.approve(c, "Fictional Person", valid_to=date(2024, 2, 28)))
+        self.assertEqual(self.state(), (0, 1))
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", valid_from=date(2024, 3, 1), org_id="other"))
+        self.assertEqual(self.state(), (1, 1))  # The action is covered, leap day is not.
+        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='quarantined_reviews'"), 1)
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", valid_from=date(2024, 2, 29),
+                                               valid_to=date(2024, 2, 29)))
+        self.assertEqual(self.state(), (1, 0))
+        self.as_reviewer(lambda c: entities.revoke(c, first, reviewer="Fictional Person",
+                                                  evidence_url="https://sam.gov/x", rationale="Withdraw first period"))
+        self.assertEqual(self.state(), (1, 1))
+        self.assertEqual(self.one("SELECT review_id FROM open_quarantine"), legacy)
+        self.assertEqual(self.one("SELECT review_id FROM quarantined_mapping"), legacy)
+        self.assertEqual(self.one("SELECT count(*) FROM mapping_review"), 5)
+
+    def test_shared_committee_needs_coverage_for_the_same_organization(self):
+        with db.connect(self.dsn) as conn:
+            conn.execute("""INSERT INTO source_entity(scheme, identifier, name, evidence)
+                            SELECT 'fec_committee', 'C99999999', 'Fictional PAC', evidence FROM source_entity LIMIT 1""")
+        pac = dict(scheme="fec_committee", identifier="C99999999", relation="connected_pac")
+        self.legacy(**pac, valid_to=date(2024, 12, 31))
+        self.upgrade()
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", **pac, org_id="other"))
+        self.assertEqual(self.state(), (0, 1))
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", **pac, valid_from=date(2024, 1, 2)))
+        self.assertEqual(self.state(), (0, 1))
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", **pac, valid_from=date(2023, 1, 1),
+                                               valid_to=date(2024, 1, 1)))
+        self.assertEqual(self.state(), (0, 0))
+
+    def test_rejection_only_covers_the_named_pair_and_dates(self):
+        self.legacy(valid_to=date(2024, 12, 31))
+        self.upgrade()
+        reject = dict(decision="rejected", relation=None, valid_from=None)
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", **reject, org_id="other"))
+        self.assertEqual(self.state(), (0, 1))
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", **reject, valid_to=date(2024, 12, 30)))
+        self.assertEqual(self.state(), (0, 1))
+        self.as_reviewer(lambda c: self.approve(c, "Fictional Person", valid_from=date(2024, 12, 31)))
+        self.assertEqual(self.state(), (0, 0))  # The May action falls in the rejected period.
+
     def test_the_guard_is_back_and_tampering_is_detected(self):
         self.legacy()
         self.upgrade()

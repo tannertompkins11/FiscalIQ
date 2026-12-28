@@ -228,3 +228,7 @@ Private captures, loaded into a disposable production-kind database. No mapping 
 | Cited bills to awards, list and one law | new | 0.19, 0.18 |
 
 Three changes: the quality conditions compute each funding line's standing once instead of three times, connections turn off PostgreSQL's query compilation, and loads of 200 or more rows refresh the planner's statistics. Without the last one, `/api/meta` took 2.8 to 4.1 seconds straight after a refresh, so loads are slightly slower in exchange. The API limit is 10 seconds.
+
+Migration 0015 requires authenticated decisions covering the entire old interval before an entry leaves the quarantine queue. A revoked replacement can reopen the gap. A rejection for a different organization cannot close the review.
+
+The chain detail endpoint includes a timeline of active calendar quarters. The obligation is a signed decimal string or null for no reviewed link. The citation display limit never caps quarterly counts. The funding table includes the reviewed law text URL.

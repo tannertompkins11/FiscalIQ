@@ -46,6 +46,10 @@ with sync_playwright() as p:
     chains.locator(".timeline .bar").first.wait_for()
     assert chains.locator(".timeline .enacted").count() == 1
     assert "Congress assumed from the filing year" in chains.inner_text()
+    chains.locator(".quarter-data summary").press("Enter")
+    table = chains.get_by_role("table", name="Calendar quarter evidence")
+    assert table.locator("tbody tr").count() == 7 and "No reviewed link" in table.inner_text()
+    assert chains.locator('span[title*="/synthetic/law/118-9901"]').count() >= 5
     if SHOTS:
         chains.screenshot(path=f"{SHOTS}/chains.png")
     page.locator(".cta").click()

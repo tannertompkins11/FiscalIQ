@@ -14,6 +14,12 @@ with sync_playwright() as p:
     page.locator(".rank").last.press("Enter")
     page.locator(".cta").press("Enter")
     page.get_by_text("SIM BILL 2023-6").first.wait_for()
+    page.locator(".example > details > summary").press("Enter")
+    page.locator(".quarter-data summary").press("Enter")
+    table = page.get_by_role("table", name="Calendar quarter evidence")
+    assert table.locator("tbody tr").count() == 7
+    assert "$315,000,000.00" in table.inner_text() and "No reviewed link" in table.inner_text()
+    assert page.locator(".example .timeline .bar").count() == 5
     page.set_viewport_size({"width":375,"height":812})
     for i in range(2):
         assert page.evaluate("document.body.scrollWidth<=innerWidth")

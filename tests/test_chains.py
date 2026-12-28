@@ -108,3 +108,41 @@ class ChainTests(ApiCase):
         self.get(f"{ORG}/chains/118-1", 404)
         self.get(f"{ORG}/chains", 422, fiscal_year=2022)
         self.assertIn("not that lobbying led to", self.get(f"{ORG}/chains", fiscal_year=2024)["notice"])
+
+    def test_quarterly_timeline_retains_all_reports_and_reviewed_sources(self):
+        detail = self.get(f"{ORG}/chains/{LAW}", limit=1)
+        self.assertEqual(len(detail["citations"]), 1)
+        self.assertEqual(sum(q["filings"] for q in detail["timeline"]), 4)
+        self.assertTrue(detail["funding"])
+        for row in detail["funding"]:
+            self.assertTrue(row["text_url"].startswith("https://example.invalid/"))
+        self.assertEqual(sum(Decimal(q["obligation"]) for q in detail["timeline"] if q["obligation"] is not None),
+                         sum(Decimal(f["obligation"]) for f in detail["funding"]))
+
+    def test_missing_link_is_distinct_from_a_zero_balance(self):
+        data = self.get(f"{ORG}/chains/119-9901")
+        self.assertTrue(data["timeline"])
+        self.assertTrue(all(q["obligation"] is None for q in data["timeline"]))
+
+    def test_signed_quarter_totals_are_exact_across_large_offsets(self):
+        from fiscaliq.api import chain_timeline
+        from datetime import date
+        rows = [{"period_end": date(2024, m, 1), "obligation": v} for m, v in
+                [(1, "9999999999999999.98"), (2, "-9999999999999999.99"), (4, "1.00"), (6, "-1.00")]]
+        result = chain_timeline([], rows)
+        self.assertEqual([q["obligation"] for q in result], ["-0.01", "0.00"])
+
+    def test_offline_example_matches_only_synthetic_records(self):
+        import json
+        from pathlib import Path
+        expected = json.loads((Path(__file__).parents[1] / "chain-demo.json").read_text())
+        detail = self.get(f"{ORG}/chains/{LAW}")
+        for row in [detail["law"], *detail["citations"]]:
+            row.pop("retrieved_at")
+            row.pop("payload_sha256")
+        self.assertEqual(expected, {k: detail[k] for k in ("law", "timeline", "citations", "funding", "appropriations")})
+        for collection in [[expected["law"]], expected["citations"], expected["funding"], expected["appropriations"]]:
+            for row in collection:
+                for key, value in row.items():
+                    if key.endswith("_url"):
+                        self.assertTrue(value.startswith("https://example.invalid/"))

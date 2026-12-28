@@ -194,6 +194,19 @@ def chains(conn: Conn, org_id: str, fiscal_year: Year):
     return dict(fiscal_year=fiscal_year, notice=CHAIN_NOTICE, bills=bills, laws=found)
 
 
+def chain_timeline(quarters, funding):
+    """Use calendar quarters of reporting, preserving signed cents and missing observations."""
+    reports = {q["quarter_start"]: q["filings"] for q in quarters}
+    cents = {}
+    for line in funding:
+        day = line["period_end"]
+        start = day.replace(day=1, month=1 + 3 * ((day.month - 1) // 3))
+        cents[start] = cents.get(start, 0) + int(Decimal(line["obligation"]) * 100)
+    return [dict(quarter_start=q, filings=reports.get(q, 0),
+                 obligation=format(Decimal(cents[q]).scaleb(-2), ".2f") if q in cents else None)
+            for q in sorted(reports.keys() | cents.keys())]
+
+
 @app.get("/api/organizations/{org_id}/chains/{law_id}")
 def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100):
     """The records behind one organization and law, across all loaded years: reports, enactment and tagged award money."""
@@ -206,14 +219,15 @@ def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1
     citations = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, c.timing, p.public_url, p.retrieved_at, p.payload_sha256
         FROM law_citation c JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%s AND c.law_id=%s ORDER BY c.quarter_end, c.filing_id LIMIT %s""",
                      (org_id, law_id, limit))
-    funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator,
+    funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator, v.evidence_url AS text_url,
           count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation FROM law_funding_line f
-        WHERE f.org_id=%s AND f.law_id=%s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 4, 6""", (org_id, law_id))
+        JOIN law_link_review v ON v.id=f.law_review_id
+        WHERE f.org_id=%s AND f.law_id=%s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 ORDER BY 1, 4, 6""", (org_id, law_id))
     enacted = rows(conn, """SELECT federal_account, account_title, treasury_account, heading, statute_page, amount, first_year, last_year,
           text_url, crosswalk_url, crosswalk_locator, array_agg(DISTINCT fiscal_year ORDER BY fiscal_year) AS award_years
         FROM organization_appropriation WHERE org_id=%s AND law_id=%s GROUP BY provision_key, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ORDER BY 1, 3""",
                    (org_id, law_id))
-    return dict(notice=CHAIN_NOTICE, law=law[0], quarters=quarters, citations=citations, funding=funding, appropriations=enacted)
+    return dict(notice=CHAIN_NOTICE, law=law[0], timeline=chain_timeline(quarters, funding), quarters=quarters, citations=citations, funding=funding, appropriations=enacted)
 
 
 @app.get("/api/organizations/{org_id}/coverage")
