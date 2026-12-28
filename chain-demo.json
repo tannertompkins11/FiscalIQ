@@ -1,0 +1,168 @@
+{
+  "law": {
+    "org_id": "meridian-vale",
+    "law_id": "118-9901",
+    "bill_id": "118-s-99001",
+    "title": "Simulated Appropriations Act",
+    "enacted_on": "2023-05-20",
+    "filings": 4,
+    "filings_before": 0,
+    "filings_same_quarter": 1,
+    "filings_after": 3,
+    "inferred_filings": 4,
+    "first_quarter_end": "2023-06-30",
+    "last_quarter_end": "2024-12-31",
+    "public_url": "https://example.invalid/synthetic/api.congress.gov/v3/law/118/pub/9901?format=json"
+  },
+  "timeline": [
+    {
+      "quarter_start": "2023-04-01",
+      "filings": 1,
+      "obligation": "208500000.00"
+    },
+    {
+      "quarter_start": "2023-10-01",
+      "filings": 1,
+      "obligation": null
+    },
+    {
+      "quarter_start": "2024-01-01",
+      "filings": 0,
+      "obligation": "315000000.00"
+    },
+    {
+      "quarter_start": "2024-04-01",
+      "filings": 1,
+      "obligation": "225000000.00"
+    },
+    {
+      "quarter_start": "2024-10-01",
+      "filings": 1,
+      "obligation": null
+    },
+    {
+      "quarter_start": "2025-01-01",
+      "filings": 0,
+      "obligation": "338100000.00"
+    },
+    {
+      "quarter_start": "2025-04-01",
+      "filings": 0,
+      "obligation": "241500000.00"
+    }
+  ],
+  "citations": [
+    {
+      "filing_id": "sim-2023-q2-1",
+      "quarter_end": "2023-06-30",
+      "citation": "S. 99001",
+      "congress_stated": false,
+      "timing": "same_quarter",
+      "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2023&page_size=25&page=1"
+    },
+    {
+      "filing_id": "sim-2023-q4-1",
+      "quarter_end": "2023-12-31",
+      "citation": "S. 99001",
+      "congress_stated": false,
+      "timing": "after",
+      "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2023&page_size=25&page=1"
+    },
+    {
+      "filing_id": "sim-2024-2a-1",
+      "quarter_end": "2024-06-30",
+      "citation": "S. 99001",
+      "congress_stated": false,
+      "timing": "after",
+      "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2024&page_size=25&page=1"
+    },
+    {
+      "filing_id": "sim-2024-q4-1",
+      "quarter_end": "2024-12-31",
+      "citation": "S. 99001",
+      "congress_stated": false,
+      "timing": "after",
+      "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2024&page_size=25&page=1"
+    }
+  ],
+  "funding": [
+    {
+      "period_end": "2023-06-30",
+      "fiscal_year": 2023,
+      "fiscal_period": 9,
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "fund_code": "XA",
+      "locator": "Simulated title 2, section 102",
+      "text_url": "https://example.invalid/synthetic/law/118-9901",
+      "awards": 1,
+      "obligation": "208500000.00"
+    },
+    {
+      "period_end": "2024-02-29",
+      "fiscal_year": 2024,
+      "fiscal_period": 5,
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "fund_code": "XA",
+      "locator": "Simulated title 2, section 102",
+      "text_url": "https://example.invalid/synthetic/law/118-9901",
+      "awards": 1,
+      "obligation": "315000000.00"
+    },
+    {
+      "period_end": "2024-06-30",
+      "fiscal_year": 2024,
+      "fiscal_period": 9,
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "fund_code": "XA",
+      "locator": "Simulated title 2, section 102",
+      "text_url": "https://example.invalid/synthetic/law/118-9901",
+      "awards": 1,
+      "obligation": "225000000.00"
+    },
+    {
+      "period_end": "2025-02-28",
+      "fiscal_year": 2025,
+      "fiscal_period": 5,
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "fund_code": "XA",
+      "locator": "Simulated title 2, section 102",
+      "text_url": "https://example.invalid/synthetic/law/118-9901",
+      "awards": 1,
+      "obligation": "338100000.00"
+    },
+    {
+      "period_end": "2025-06-30",
+      "fiscal_year": 2025,
+      "fiscal_period": 9,
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "fund_code": "XA",
+      "locator": "Simulated title 2, section 102",
+      "text_url": "https://example.invalid/synthetic/law/118-9901",
+      "awards": 1,
+      "obligation": "241500000.00"
+    }
+  ],
+  "appropriations": [
+    {
+      "federal_account": "999-0002",
+      "account_title": "Simulated Account 2",
+      "treasury_account": "999-2024/2024-0002-000",
+      "heading": "simulated account 2",
+      "statute_page": "118 STAT. 9001",
+      "amount": "4000000000.00",
+      "first_year": 2024,
+      "last_year": 2024,
+      "text_url": "https://example.invalid/synthetic/www.govinfo.gov/content/pkg/PLAW-118publ9901/html/PLAW-118publ9901.htm",
+      "crosswalk_url": "https://example.invalid/synthetic/budget-appendix",
+      "crosswalk_locator": "Simulated appendix, page 12",
+      "award_years": [
+        2024
+      ]
+    }
+  ]
+}

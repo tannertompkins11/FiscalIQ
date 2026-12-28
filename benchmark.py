@@ -118,6 +118,8 @@ def main():
         timed("organizations", ask(api.organizations, year=2024, sector=None))
         for label, call in (("funding", api.funding), ("laws", api.laws), ("appropriations", api.appropriations)):
             timed(label, ask(call, org_id="bulk-1", fiscal_year=2024))
+        timed("cited bills to awards", ask(api.chains, org_id="meridian-vale", fiscal_year=2024))
+        timed("  one law in detail", ask(api.chain, org_id="meridian-vale", law_id="118-9901", limit=100))
         with db.connect(dsn) as conn:
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
                   len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))))

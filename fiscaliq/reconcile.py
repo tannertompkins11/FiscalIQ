@@ -34,6 +34,25 @@ def _contested(conn):
             and (r["id"], r["observed"], r["basis"], r["version"] if r["basis"] == "source_version" else r["seen_at"]) not in settled}
 
 
+def _approvals(conn):
+    """Approvals in force, read from the review log. In production only an authenticated reviewer's count."""
+    synthetic = db.dataset_kind(conn) == "synthetic"
+    log = conn.execute("SELECT * FROM mapping_review ORDER BY id").fetchall()
+    revoked = {r["revokes"] for r in log}
+    return [dict(review_id=r["id"], scheme=r["scheme"], identifier=r["identifier"], org_id=r["org_id"], first=r["valid_from"],
+                 stop=r["valid_to"] + timedelta(days=1) if r["valid_to"] else date(9999, 1, 1))
+            for r in log if r["decision"] == "approved" and r["id"] not in revoked and (synthetic or r["login"])]
+
+
+def approval_differences(conn):
+    """Approvals the SQL views use that the review log does not support, and the reverse."""
+    used = {(r["review_id"], r["scheme"], r["identifier"], r["org_id"], r["first"], r["stop"]) for r in conn.execute(
+        """SELECT review_id, scheme, identifier, org_id, lower(period) AS first, coalesce(upper(period), date '9999-01-01') AS stop
+           FROM approved_mapping""")}
+    logged = {tuple(m[k] for k in ("review_id", "scheme", "identifier", "org_id", "first", "stop")) for m in _approvals(conn)}
+    return sorted(used ^ logged)
+
+
 def _actions(conn, contested):
     """Contract actions, without those a later complete listing of the same recipient and dates omits."""
     actions = _frame(conn, """SELECT a.evidence, transaction_id, award_id, recipient_uei, action_date, obligation, last_seen_at
@@ -66,8 +85,7 @@ def _current_reports(conn, contested, held):
 def _funding_rows(conn):
     """Usable funding lines with their owner, without the SQL views."""
     contested = _contested(conn)
-    maps = conn.execute("""SELECT identifier, org_id, lower(period) AS first, coalesce(upper(period), date '9999-01-01') AS stop
-        FROM approved_mapping WHERE scheme='uei'""").fetchall()
+    maps = [m for m in _approvals(conn) if m["scheme"] == "uei"]
 
     def owner(uei, day):
         return next((m["org_id"] for m in maps if m["identifier"] == uei and m["first"] <= day < m["stop"]), None)
@@ -109,7 +127,7 @@ def funding(conn):
 
 def law_funding(conn):
     """Obligations in cents by organization, fiscal year, law, code and account, rebuilt from source tables."""
-    contested = _contested(conn)
+    contested, synthetic = _contested(conn), db.dataset_kind(conn) == "synthetic"
     codes = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code")}
     enacted = {r["law_id"]: r for r in conn.execute("SELECT * FROM enacted_law")}
     listings = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code_listing")}
@@ -134,7 +152,7 @@ def law_funding(conn):
         if len(laws) != 1 or laws[0] not in enacted or (code, account) not in opens:
             continue
         law, review, award = enacted[laws[0]], reviews.get((code, laws[0], account)), (r["award_id"], code)
-        if (review and review["decision"] == "approved" and review["code_evidence"] == codes[code]
+        if (review and review["decision"] == "approved" and (synthetic or review["login"]) and review["code_evidence"] == codes[code]
                 and review["law_evidence"] == law["evidence"] and not contested & {codes[code], law["evidence"], listings[code]}
                 and review["listing_evidence"] == listings[code]
                 and review["source_event"] == max(accepted[k] for k in (codes[code], law["evidence"], listings[code]))
@@ -196,10 +214,54 @@ def _unequal(sql, other):
     return [(*key, sql.get(key), other.get(key)) for key in sorted(sql.keys() | other.keys()) if sql.get(key) != other.get(key)]
 
 
+def _reports(conn, contested):
+    """The lobbying report in force for each registrant, client and quarter."""
+    filings = _frame(conn, """SELECT evidence, filing_uuid, registrant_id, client_id, filing_year, quarter, quarter_end, amendment,
+        posted_at, amount_kind, amount FROM lda_filing""")
+    lineage = ["registrant_id", "client_id", "filing_year", "quarter"]
+    filings["originals"] = (~filings.amendment.astype(bool)).groupby([filings[c] for c in lineage]).transform("sum")
+    latest = filings.sort_values(["posted_at", "filing_uuid"]).groupby(lineage, as_index=False).tail(1)
+    latest = latest[latest.amendment.astype(bool) | (latest.originals <= 1)]
+    return latest[~latest.evidence.isin(contested)]
+
+
+def citations(conn):
+    """Reports citing each enacted law, by organization: before, in and after the quarter of enactment, and those partly assumed."""
+    contested = _contested(conn)
+    maps = [m for m in _approvals(conn) if m["scheme"] == "lda_client"]
+    enacted = {}
+    for r in conn.execute("SELECT * FROM enacted_law"):
+        if r["evidence"] not in contested:
+            enacted.setdefault(r["bill_id"], []).append(r)
+    cited = {}
+    for r in conn.execute("SELECT * FROM lda_bill_citation"):
+        cited.setdefault(r["filing_uuid"], []).append(r)
+    totals = {}
+    for report in _reports(conn, contested).itertuples():
+        day = report.quarter_end
+        for m in maps:
+            if m["identifier"] != report.client_id or not m["first"] <= day < m["stop"]:
+                continue
+            for c in cited.get(report.filing_uuid, ()):
+                for law in enacted.get(c["bill_id"], ()):
+                    on = law["enacted_on"]
+                    apart = (day.year * 4 + (day.month - 1) // 3) - (on.year * 4 + (on.month - 1) // 3)  # Whole quarters.
+                    row = totals.setdefault((m["org_id"], law["law_id"]), [0, 0, 0, 0])
+                    row[0 if apart < 0 else 1 if apart == 0 else 2] += 1
+                    row[3] += not c["congress_stated"]
+    return {k: tuple(v) for k, v in totals.items()}
+
+
+def citation_differences(conn):
+    """Organization and law pairs where the SQL view counts different reports."""
+    sql = {(r["org_id"], r["law_id"]): (r["filings_before"], r["filings_same_quarter"], r["filings_after"], r["inferred_filings"])
+           for r in conn.execute("SELECT * FROM organization_cited_law")}
+    return _unequal(sql, citations(conn))
+
+
 def panel(conn):
     """Organization-year totals in cents, rebuilt from source tables without the reporting views."""
-    maps = _frame(conn, """SELECT scheme, identifier, org_id, lower(period) AS first,
-        coalesce(upper(period), date '9999-01-01') AS stop FROM approved_mapping""")
+    maps = pd.DataFrame(_approvals(conn), columns=["scheme", "identifier", "org_id", "first", "stop"])
 
     def attach(facts, scheme, key, when):
         joined = facts.merge(maps[maps.scheme == scheme], left_on=key, right_on="identifier")
@@ -210,13 +272,8 @@ def panel(conn):
     actions = _actions(conn, contested)
     actions = attach(actions, "uei", "recipient_uei", "action_date").assign(measure="obligations", value=lambda d: _cents(d.obligation))
 
-    filings = _frame(conn, """SELECT evidence, filing_uuid, registrant_id, client_id, filing_year, quarter, quarter_end, amendment,
-        posted_at, amount_kind, amount FROM lda_filing""")
-    lineage = ["registrant_id", "client_id", "filing_year", "quarter"]
-    filings["originals"] = (~filings.amendment.astype(bool)).groupby([filings[c] for c in lineage]).transform("sum")
-    latest = filings.sort_values(["posted_at", "filing_uuid"]).groupby(lineage, as_index=False).tail(1)
-    latest = latest[(latest.amendment.astype(bool) | (latest.originals <= 1)) & latest.amount.notna()]
-    latest = latest[~latest.evidence.isin(contested)]
+    latest = _reports(conn, contested)
+    latest = latest[latest.amount.notna()]
     lobbying = attach(latest, "lda_client", "client_id", "quarter_end")
     lobbying = lobbying.assign(value=_cents(lobbying.amount), measure=lobbying.amount_kind.map(
         {"in_house_expense": "lobbying", "outside_income": "outside_income"}))
@@ -250,7 +307,8 @@ def export(conn, directory):
     directory = Path(directory).resolve()
     if directory.is_relative_to(db.SQL.parent):
         raise ValueError("Export outside the repository")
-    if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn):
+    if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn) \
+            or approval_differences(conn) or citation_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")

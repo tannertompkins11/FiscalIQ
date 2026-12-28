@@ -1,3 +1,4 @@
+import {WorkedExample} from "./chains"
 import {useState} from "react"
 import {createRoot} from "react-dom/client"
 import data from "./demo.json"
@@ -81,6 +82,7 @@ function App(){
         <p>Bill and program · Low confidence based on sector overlap only. No funding provision has been verified.</p>
         <p>Organization and PAC · Affiliation is stipulated in this fixture. The PAC is the contributor. No corporate treasury donation is shown.</p>
         <button className="cta" onClick={()=>E(false)}>← Return to overview</button></article>
+        <WorkedExample/>
       </>}
       <footer>Separate financial measures. Overlap does not establish causation. Obligations are commitments, not payments.
       <p>Planned data sources · {sources.map(([title,url])=><a key={url} href={url}>{title}</a>)}</p></footer>

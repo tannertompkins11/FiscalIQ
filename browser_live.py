@@ -38,6 +38,20 @@ with sync_playwright() as p:
     assert "none of this money is attributed to an award" in page.locator(".laws").inner_text()
     if SHOTS:
         page.locator(".laws").screenshot(path=f"{SHOTS}/appropriations.png")
+    # Every cited bill is counted, and the chain states what it cannot show.
+    chains = page.locator(".chains")
+    chains.get_by_text("bills cited in all loaded years").wait_for()
+    assert "not that lobbying led to a law or an award" in chains.inner_text() and "not enacted under that number" in chains.inner_text()
+    chains.locator("tbody tr", has_text="P.L. 118-9901").get_by_role("button").press("Enter")
+    chains.locator(".timeline .bar").first.wait_for()
+    assert chains.locator(".timeline .enacted").count() == 1
+    assert "Congress assumed from the filing year" in chains.inner_text()
+    chains.locator(".quarter-data summary").press("Enter")
+    table = chains.get_by_role("table", name="Calendar quarter evidence")
+    assert table.locator("tbody tr").count() == 7 and "No reviewed link" in table.inner_text()
+    assert chains.locator('span[title*="/synthetic/law/118-9901"]').count() >= 5
+    if SHOTS:
+        chains.screenshot(path=f"{SHOTS}/chains.png")
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
     count = page.locator(".node").count()

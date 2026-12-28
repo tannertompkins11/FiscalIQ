@@ -37,3 +37,5 @@ py -3 browser_smoke.py
 See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
 
 See [USAspending pilot](docs/SPENDING.md) and the [publication gate](docs/PUBLICATION_GATE.md). Keep all real-data staging files outside this repository.
+
+In the offline Influence Explorer, expand **Trace a cited bill to award records** for a separate fictional Meridian Vale case. Expand **Quarterly totals and reporting gaps** for exact amounts. This case covers all loaded years and stays fixed when the overview filters change.

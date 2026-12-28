@@ -1,4 +1,5 @@
 import {useEffect,useState} from "react"
+import {ChainPanel} from "./chains"
 import {Explorer} from "./explorer"
 
 export type Meta = {dataset:"synthetic"|"production",notice:string,years:number[],
@@ -90,7 +91,7 @@ function Accounts({data,year}:{data:Funding,year:number}){
 const held:Record<string,string> = {linked:"Linked to one enacted law",no_law_named:"Code names no law, such as ordinary annual funding",no_code:"No fund code recorded",
   ambiguous_law:"Code names several laws",awaiting_review:"Awaiting review of the law's text",review_outdated:"Source changed since review",rejected:"Link rejected by a reviewer",
   outside_period:"Reported before the law or account began",law_not_verified:"Enactment not confirmed",code_not_loaded:"Code list not loaded",
-  code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records"}
+  code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records",reviewer_not_authenticated:"Earlier approval must be repeated by an authenticated reviewer"}
 
 function LawTable({data,year}:{data:Laws,year:number}){
   return <><p>A reviewed fund code links reported award obligations to one enacted law. The amount is what the agency reported for the award, not the amount appropriated by a particular section. It does not show why an award was made.</p>
@@ -183,7 +184,8 @@ export function Live({meta}:{meta:Meta}){
       <article className="records laws"><small>ENACTED LAWS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Laws named by agency fund codes</h2>
         {laws.data&&<LawTable data={laws.data} year={year}/>}
         {enacted.data&&enacted.data.accounts.length>0&&<AppropriationTable data={enacted.data} year={year}/>}
-      </article></>}
+      </article>
+      <ChainPanel org={org.org_id} year={year}/></>}
       <article className="records"><small>COVERAGE</small><h2>What is loaded and what is left out</h2>
         <div className="evidence"><section><h3>Sources</h3>{meta.sources.map(s=><div className="pair" key={s.source}><span>{s.source}</span><span>{s.records} records · {s.last_success.slice(0,10)}</span></div>)}</section>
         <section><h3>Open conditions</h3>{meta.quality.filter(q=>q.records>0).map(q=><div className="pair" key={q.id}><span>{q.label}</span><b>{q.records} {q.effect}</b></div>)}</section></div>
