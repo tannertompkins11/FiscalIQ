@@ -74,6 +74,11 @@ def queue(conn):
         ORDER BY p.score DESC NULLS LAST, e.scheme, e.identifier""").fetchall()
 
 
+def quarantine(conn):
+    """Approvals made before logins were required. Each needs a new decision by an enrolled reviewer."""
+    return conn.execute("SELECT * FROM open_quarantine ORDER BY org_id, scheme, identifier, valid_from").fetchall()
+
+
 def add_organization(conn, org_id, name, sector, aliases=()):
     conn.execute("""INSERT INTO organization(id, name, sector) VALUES (%s,%s,%s)""", (org_id, name, sector))
     for alias in aliases:

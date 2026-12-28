@@ -397,4 +397,5 @@ def seed(dsn=None):
                                       decision="approved", reviewer=REVIEWER, expected_event=row["source_event"],
                                       crosswalk_url="https://example.invalid/synthetic/budget-appendix",
                                       crosswalk_locator="Simulated appendix, page 12", rationale="Fictional approval for the demo dataset.")
+        conn.execute("ANALYZE")  # A bulk load leaves the planner without row counts until autovacuum runs.
     return totals

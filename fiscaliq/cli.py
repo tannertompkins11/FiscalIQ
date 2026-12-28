@@ -50,7 +50,7 @@ def main(argv=None):
     p.add_argument("directory"), p.add_argument("awards", nargs="*")
     p = sub.add_parser("capture-fund-codes", help="laws named by fund codes, and the accounts under given codes or those on approved awards")
     p.add_argument("directory"), p.add_argument("codes", nargs="*")
-    p = sub.add_parser("capture-laws", help="enactment of public laws such as 117-58, or of those named on approved awards")
+    p = sub.add_parser("capture-laws", help="enactment of public laws such as 117-58, or of those named on approved awards or by cited bills")
     p.add_argument("directory"), p.add_argument("laws", nargs="*")
     p = sub.add_parser("capture-law-text", help="appropriation paragraphs of public laws such as 118-42, from GovInfo")
     p.add_argument("directory"), p.add_argument("laws", nargs="+")
@@ -62,6 +62,7 @@ def main(argv=None):
     p.add_argument("id"), p.add_argument("name"), p.add_argument("sector"), p.add_argument("--alias", action="append", default=[])
     sub.add_parser("propose", help="refresh name-based mapping proposals")
     sub.add_parser("queue", help="list entities awaiting a decision")
+    sub.add_parser("quarantine", help="list earlier approvals that an authenticated reviewer must repeat")
     for decision in ("approve", "reject"):
         p = sub.add_parser(decision)
         p.add_argument("scheme", choices=["uei", "lda_client", "fec_committee"]), p.add_argument("identifier"), p.add_argument("org_id")
@@ -151,10 +152,12 @@ def main(argv=None):
                 wanted = [r["id"] for r in conn.execute(
                     "SELECT DISTINCT fund_code AS id FROM funding_line WHERE fund_code IS NOT NULL ORDER BY 1 LIMIT 20"
                     if args.command == "capture-fund-codes" else
-                    """SELECT DISTINCT law_id AS id FROM fund_code_law JOIN funding_line USING (fund_code)
+                    """SELECT DISTINCT law_id AS id FROM (SELECT law_id FROM fund_code_law JOIN funding_line USING (fund_code)
+                         UNION SELECT substring(law_number FROM '^Public Law ([0-9]+-[0-9]+)$') FROM legislation
+                           JOIN organization_bill USING (bill_id)) l
                        WHERE law_id NOT IN (SELECT law_id FROM enacted_law) ORDER BY 1 LIMIT 50""")]
         if not wanted:
-            raise SystemExit("Nothing on approved awards is waiting")
+            raise SystemExit("Nothing on approved awards or cited bills is waiting")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         run = laws.capture_codes if args.command == "capture-fund-codes" else laws.capture_laws
         # The source computes an account listing on first request, which can take over a minute.
@@ -186,6 +189,7 @@ def main(argv=None):
             else:
                 diff = reconcile.differences(conn)
                 accounts = reconcile.funding_differences(conn) + reconcile.law_differences(conn) + reconcile.appropriation_differences(conn)
+                accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
                     return 0
@@ -200,6 +204,12 @@ def main(argv=None):
             elif args.command == "queue":
                 for r in entities.queue(conn):
                     print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", r["score"] or "", sep="\t")
+            elif args.command == "quarantine":
+                for r in entities.quarantine(conn):
+                    print(r["review_id"], r["scheme"], r["identifier"], r["observed_name"] or "(no name)", r["org_id"], r["relation"],
+                          r["valid_from"], r["valid_to"] or "open", sep="\t")
+                for r in laws.quarantine(conn):
+                    print(r["review_id"], "fund_code", r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["source_event"], sep="\t")
             elif args.command == "law-queue":
                 for r in laws.queue(conn):
                     print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"], r["source_event"], sep="\t")

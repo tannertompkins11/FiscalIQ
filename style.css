@@ -118,3 +118,13 @@ summary{cursor:pointer;color:#076863;font-size:14px}
 .coverage{font-size:13px;color:#536979}
 .coverage b{color:#126d69}
 .coverage.part b{color:#805409}
+.timeline{display:block;width:100%;max-width:760px;margin:12px 0}
+.timeline text{font-size:12px;fill:#3c5464}
+.timeline line{stroke:#b9c7d1}
+.timeline .year{stroke:#e0e8ed}
+.timeline .enacted{fill:#fff2d8}
+.timeline .bar{fill:#098679}
+.timeline circle{fill:#dfe8f0;stroke:#547ba0;stroke-width:1.5}
+.timeline .count{text-anchor:middle;font-weight:600;fill:#152f41}
+.timeline .mark:hover .bar{fill:#076962}
+.timeline .mark:hover circle{stroke-width:3}

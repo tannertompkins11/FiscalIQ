@@ -98,12 +98,27 @@ def load(capture, dsn=None):
                 inserted=%(inserted)s, revised=%(revised)s, unchanged=%(unchanged)s, stale=%(stale)s, conflict=%(conflict)s,
                 excluded=%(excluded)s WHERE id=%(run)s""",
                          {**counts, "excluded": Jsonb(capture["excluded"]), "run": run})
-        return dict(counts, run=run)
     except BaseException as exc:
         with db.connect(dsn) as conn:
             conn.execute("UPDATE ingest_run SET status='failed', finished_at=clock_timestamp(), error=%s WHERE id=%s",
                          (type(exc).__name__, run))
         raise
+
+    if counts["inserted"] or counts["revised"]:
+        _refresh_statistics(dsn, batch)
+    return dict(counts, run=run)
+
+
+def _refresh_statistics(dsn, batch):
+    """After a large load, stale row counts can make the reporting views many times slower until autovacuum catches up."""
+    rows, tables = 0, {"provenance", "revision_event"}
+    for item in batch:
+        children = CHILDREN.get(item["type"], {})
+        rows += 1 + sum(len(getattr(item["record"], field)) for field in children)
+        tables |= {TYPES[item["type"]][2], *(child for child, _ in children.values())}
+    if rows >= 200:
+        with db.connect(dsn) as conn:
+            conn.execute(sql.SQL("ANALYZE {}").format(sql.SQL(", ").join(map(sql.Identifier, sorted(tables)))))
 
 
 def _apply(conn, run, item):

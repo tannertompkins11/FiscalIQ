@@ -34,7 +34,7 @@ python -m fiscaliq approve SCHEME IDENTIFIER ID --relation same_entity --from 20
 python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence   # after approval
 python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
-python -m fiscaliq capture-laws ../private_evidence                                # enactment of the laws those codes name
+python -m fiscaliq capture-laws ../private_evidence                                # enactment of laws named by those codes or by cited bills
 python -m fiscaliq law-queue
 python -m fiscaliq approve-law CODE LAW ACCOUNT --source-event EVENT --locator "Section and page" --reviewer "Full Name" --evidence-url URL --rationale "Evidence for this association"
 python -m fiscaliq capture-treasury-accounts ../private_evidence                   # Treasury accounts behind approved awards
@@ -45,6 +45,18 @@ python -m fiscaliq reconcile
 ```
 
 `capture-laws` must also have loaded the enactment of any law used in the appropriation queue.
+
+### Upgrading a production database made before 27 December
+
+Migration 0013 stops counting every mapping and fund-code approval that has no authenticated reviewer. **Totals will drop, possibly to nothing, until those approvals are repeated.** The audit log is unchanged.
+
+```sh
+python -m fiscaliq migrate
+python -m fiscaliq enroll-reviewer "Full Name" their_login
+python -m fiscaliq quarantine        # each approval to repeat, with its organization and dates
+```
+
+The reviewer then checks the evidence again and runs `approve` or `approve-law` from their own login. Rejecting the pair or revoking the old approval also clears the entry.
 
 ### Reviewers with their own login
 
@@ -93,11 +105,13 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Unclear paragraphs are held.** Several amounts, a portion with its own period, advance appropriations, obligation limits and a missing fiscal year each hold the paragraph with a reason and no amount. If no period is stated, the money is treated as available for the act's own fiscal year only.
 
-**Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Migration 0012 rejects new unenrolled decisions. Check `unauthenticated_reviews` in `/api/meta` for legacy active approvals and re-review them before using any production totals.
+**Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Migration 0012 rejects new unenrolled decisions. Migration 0013 removes older unauthenticated approvals from every production total. `quarantined_reviews` in `/api/meta` counts those still waiting. Enrolling a person later does not validate what was recorded under their name before.
+
+**A cited bill meets award money only through the enacted law.** `/api/organizations/{id}/chains` joins three things already held to their own rules: a usable lobbying report that cites a bill, Congress.gov's record of that bill becoming law, and award obligations with a reviewed fund-code link to the same law. Reports and money are counted apart and then matched by law, so neither multiplies the other. Every cited bill is counted by outcome, including those that lead nowhere. Reports cover a quarter, so one from the quarter of enactment is placed neither before nor after it. Annual appropriations appear beside the chain and are never attributed to an award.
 
 **A contested record can be settled, for that moment only.** One decision covers every competing content at one point in the source's order. A third content, or a later sighting, reopens or replaces it.
 
-**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding, law links and appropriation links each have their own second calculation.
+**Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding, law links, appropriation links and law citations each have their own second calculation. The approvals behind all of them are now read from the review log rather than from `approved_mapping`, so a row added there by hand fails the check.
 
 ## Measurement rules
 
@@ -124,6 +138,7 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 ## Limits
 
 - Live checks so far are small. See the results below. No live record is approved, published or stored in this repository.
+- A cited bill counts as enacted only under its own number. Text often becomes law through a companion or a larger bill, so "not enacted" does not mean the proposal failed. Never read a missing chain as "no connection", or a present one as evidence of influence.
 - Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
@@ -188,17 +203,28 @@ The first request for a code's account listing can take over a minute at the sou
 | Treasury accounts | 6 federal accounts, fiscal years 2023-2025: 99 Treasury accounts loaded, none refused. Reloading one file changed nothing. |
 | Law text | Not retrieved. The network policy blocks govinfo.gov and www.congress.gov. |
 
+## Live check, 28 December 2026
+
+Private captures, loaded into a disposable production-kind database. No mapping was approved, so every total and chain stayed empty.
+
+| Check | Result |
+|---|---|
+| Bill citations | 57 reports for one client name and year: 128 citations of 38 bills. None states its Congress, so all are marked as assumed. |
+| Outcomes | Of the 12 most-cited bills, 2 were enacted. Congress.gov gave one enactment date for each, on the same bill number as the citation. 11 citations reach those two laws. |
+| Law text and filed forms | Not retrieved. The network policy still blocks govinfo.gov, api.govinfo.gov, whitehouse.gov, treasury.gov and fec.gov. |
+
 ## Speed on a large fictional database
 
-`python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container.
+`python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container. Both columns were measured on 28 December.
 
-| Step | Before migration 0011 | After |
+| Step | Before migration 0014 | After |
 |---|---|---|
-| Graph, depth 2 | 2.63 | 0.23 |
-| Graph, depth 3 | 3.80 | 1.21 |
-| Graph from a law | 0.79 | 1.00 |
-| Law queue, first and second refresh | 0.59, 0.47 | 0.30, 0.39 |
-| Appropriation queue, first and second refresh | 2.76, 3.25 | 0.69, 1.69 |
-| `/api/meta` | 1.97 | 2.90 |
+| `/api/meta` | 2.62 | 1.10 |
+| Graph, depth 3 | 1.05 | 0.55 |
+| Graph from a law | 0.86 | 0.87 |
+| Law queue, first and second refresh | 0.35, 0.33 | 0.38, 0.34 |
+| Appropriation queue, first and second refresh | 0.87, 0.41 | 0.78, 0.41 |
+| Loading a refresh, USAspending and GovInfo | 0.34, 0.32 | 0.50, 0.58 |
+| Cited bills to awards, list and one law | new | 0.19, 0.18 |
 
-The queue change also limits the default list to matching titles. `/api/meta` became slower. The API limit is 10 seconds.
+Three changes: the quality conditions compute each funding line's standing once instead of three times, connections turn off PostgreSQL's query compilation, and loads of 200 or more rows refresh the planner's statistics. Without the last one, `/api/meta` took 2.8 to 4.1 seconds straight after a refresh, so loads are slightly slower in exchange. The API limit is 10 seconds.

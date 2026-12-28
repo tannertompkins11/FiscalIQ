@@ -39,7 +39,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.4.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.5.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -168,6 +168,52 @@ def appropriations(conn: Conn, org_id: str, fiscal_year: Year):
     accounts = rows(conn, """SELECT federal_account, max(account_title) AS account_title FROM funding_line
         WHERE org_id=%s AND fiscal_year=%s GROUP BY 1 ORDER BY 1""", (org_id, fiscal_year))
     return dict(fiscal_year=fiscal_year, appropriations=linked, accounts=[dict(a, linked=a["federal_account"] in found) for a in accounts])
+
+
+CHAIN_NOTICE = ("Each step is a separate record. Together they show that the records meet, not that lobbying led to a law or an award. "
+                "A bill can change completely before enactment, and a report does not say which section it concerned.")
+
+
+@app.get("/api/organizations/{org_id}/chains")
+def chains(conn: Conn, org_id: str, fiscal_year: Year):
+    """Enacted laws whose bills an organization's lobbying reports cite, and money on its awards tied to the same laws.
+
+    `bills` counts every cited bill by outcome, so the ones that lead nowhere stay visible. Laws without
+    any reviewed link to money are listed too. Citations cover all loaded years; money covers one fiscal year."""
+    if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
+        raise HTTPException(404, "Unknown organization")
+    bills = rows(conn, "SELECT outcome, count(*) AS bills FROM organization_bill WHERE org_id=%s GROUP BY 1 ORDER BY 1", (org_id,))
+    found = rows(conn, """WITH tagged AS MATERIALIZED (SELECT law_id, sum(obligation) AS obligation, count(DISTINCT award_id) AS awards
+            FROM law_funding_line WHERE org_id=%(org)s AND fiscal_year=%(year)s AND status='linked' GROUP BY 1),
+          enacted AS MATERIALIZED (SELECT law_id, count(DISTINCT federal_account) AS accounts
+            FROM organization_appropriation WHERE org_id=%(org)s AND fiscal_year=%(year)s GROUP BY 1)
+        SELECT c.*, t.obligation AS tagged_obligation, coalesce(t.awards, 0) AS tagged_awards, coalesce(a.accounts, 0) AS appropriated_accounts
+        FROM organization_cited_law c LEFT JOIN tagged t USING (law_id) LEFT JOIN enacted a USING (law_id)
+        WHERE c.org_id=%(org)s ORDER BY t.obligation DESC NULLS LAST, a.accounts DESC NULLS LAST, c.enacted_on, c.law_id""",
+                 dict(org=org_id, year=fiscal_year))
+    return dict(fiscal_year=fiscal_year, notice=CHAIN_NOTICE, bills=bills, laws=found)
+
+
+@app.get("/api/organizations/{org_id}/chains/{law_id}")
+def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100):
+    """The records behind one organization and law, across all loaded years: reports, enactment and tagged award money."""
+    law = rows(conn, """SELECT c.*, p.public_url, p.retrieved_at, p.payload_sha256 FROM organization_cited_law c
+        JOIN enacted_law e USING (law_id) JOIN provenance p ON p.id=e.evidence WHERE c.org_id=%s AND c.law_id=%s""", (org_id, law_id))
+    if not law:
+        raise HTTPException(404, "No approved report cites this law")
+    quarters = rows(conn, """SELECT date_trunc('quarter', quarter_end)::date AS quarter_start, count(*) AS filings FROM law_citation
+        WHERE org_id=%s AND law_id=%s GROUP BY 1 ORDER BY 1""", (org_id, law_id))
+    citations = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, c.timing, p.public_url, p.retrieved_at, p.payload_sha256
+        FROM law_citation c JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%s AND c.law_id=%s ORDER BY c.quarter_end, c.filing_id LIMIT %s""",
+                     (org_id, law_id, limit))
+    funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator,
+          count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation FROM law_funding_line f
+        WHERE f.org_id=%s AND f.law_id=%s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 4, 6""", (org_id, law_id))
+    enacted = rows(conn, """SELECT federal_account, account_title, treasury_account, heading, statute_page, amount, first_year, last_year,
+          text_url, crosswalk_url, crosswalk_locator, array_agg(DISTINCT fiscal_year ORDER BY fiscal_year) AS award_years
+        FROM organization_appropriation WHERE org_id=%s AND law_id=%s GROUP BY provision_key, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ORDER BY 1, 3""",
+                   (org_id, law_id))
+    return dict(notice=CHAIN_NOTICE, law=law[0], quarters=quarters, citations=citations, funding=funding, appropriations=enacted)
 
 
 @app.get("/api/organizations/{org_id}/coverage")
