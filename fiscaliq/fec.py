@@ -40,6 +40,7 @@ def capture(committee_id, cycle, transport):
             require(row["committee_id"] == committee_id, "Unexpected committee")
             file_number = row["file_number"]
             require(type(file_number) is int and type(row["most_recent"]) is bool, "Invalid report version")
+            require(row["coverage_start_date"] and row["coverage_end_date"], "Report has no coverage dates")
             start, end = str(row["coverage_start_date"])[:10], str(row["coverage_end_date"])[:10]
             if start > LAST_DAY:
                 later.add(file_number)

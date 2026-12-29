@@ -1,4 +1,4 @@
-import {useEffect,useState} from "react"
+import {useEffect,useRef,useState} from "react"
 import {SaveButton} from "./cases"
 import {Link,short,usd,useApi} from "./live"
 
@@ -8,7 +8,7 @@ type Edge = {src_type:string,src_id:string,dst_type:string,dst_id:string,kind:st
 type Graph = {nodes:Node[],edges:Edge[],truncated:boolean,doubtful_left_out:number}
 const supportLabels:Record<string,string> = {fund_code:"Code definition",fund_code_listing:"Account listing",enacted_law:"Enactment",law_text:"Law text",treasury_account:"Treasury account"}
 type Support = {record_type:string,source:string,native_id:string,retrieved_at:string,payload_sha256:string,public_url:string}
-type Proof = {doubtful:boolean,record_type:string|null,support:Support[]|null,basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
+type Proof = {organizations:string[],doubtful:boolean,record_type:string|null,support:Support[]|null,basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
   native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null,locator:string|null,text_url:string|null}
 
 const types:Record<string,string> = {organization:"Organization",recipient:"Contract recipient",lda_client:"Lobbying client",committee:"Political committee",
@@ -31,7 +31,8 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
   const base=useApi<Graph>(`/api/graph?${query({type:"organization",id:org,depth:2,...seen})}`)
   const [extra,X]=useState<{nodes:Node[],edges:Edge[],truncated:boolean}>({nodes:[],edges:[],truncated:false})
   const [open,O]=useState<string[]>([]),[picked,P]=useState<Edge|null>(null),[problem,B]=useState("")
-  const view=org+year+doubts
+  const view=org+year+doubts,current=useRef(view)
+  current.current=view
   useEffect(()=>{X({nodes:[],edges:[],truncated:false});O([]);P(null);B("")},[view])
   const proof=useApi<Proof[]>(picked&&`/api/evidence?${query({src_type:picked.src_type,src_id:picked.src_id,dst_type:picked.dst_type,dst_id:picked.dst_id,kind:picked.kind,...seen})}`)
   if(base.error)return <p role="alert" className="problem">Connections could not be loaded. {base.error}</p>
@@ -62,10 +63,11 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
       const r=await fetch(`/api/graph?${query({type:n.type,id:n.id,...seen})}`)
       if(!r.ok)throw Error(`Request failed (${r.status})`)
       const g:Graph=await r.json()
+      if(current.current!==view)return // Another organization, year or filter was chosen meanwhile.
       X(x=>({truncated:x.truncated||g.truncated,edges:[...x.edges,...g.edges],
         nodes:[...x.nodes,...g.nodes.filter(m=>!nodes.has(nodeKey(m.type,m.id))).map(m=>({...m,depth:n.depth+1}))]}))
       O(o=>[...o,k]);B("")
-    }catch(e){B(e instanceof Error?e.message:"Request failed")}
+    }catch(e){if(current.current===view)B(e instanceof Error?e.message:"Request failed")}
   }
   const act=(f:()=>void)=>({role:"button",tabIndex:0,onClick:f,onKeyDown:(e:React.KeyboardEvent)=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();f()}}})
   const describe=(e:Edge)=>`${name(src(e))} ${kinds[e.kind]} ${name(dst(e))}`
@@ -101,7 +103,7 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
               {p.support.map(s=><div key={s.record_type}><b>{supportLabels[s.record_type]}</b> · {s.source} {s.native_id} · {s.retrieved_at.slice(0,10)}
                 <br/><span title={s.payload_sha256}>SHA-256 {s.payload_sha256.slice(0,10)}… </span><Link url={s.public_url}/></div>)}
             </details>}</>}</td><td>{p.amount===null?"—":usd(p.amount)}</td>
-          <td>{p.reviewer?<>Approved by {p.reviewer} </>:<>{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>SHA-256 {p.payload_sha256?.slice(0,10)}… · retrieved {p.retrieved_at?.slice(0,10)}</span><br/></>}<Link url={p.public_url}/>{ref(picked,p)&&<SaveButton item={`${org}|${ref(picked,p)}`} name={p.native_id!}/>}</td></tr>)}</tbody></table>
+          <td>{p.reviewer?<>Approved by {p.reviewer} </>:<>{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>SHA-256 {p.payload_sha256?.slice(0,10)}… · retrieved {p.retrieved_at?.slice(0,10)}</span><br/></>}<Link url={p.public_url}/>{ref(picked,p)&&p.organizations.length>0&&<SaveButton item={`${p.organizations.includes(org)?org:p.organizations[0]}|${ref(picked,p)}`} name={p.native_id!}/>}</td></tr>)}</tbody></table>
         {proof.data[0].total_records>proof.data.length&&<p>Showing {proof.data.length} of {proof.data[0].total_records} records.</p>}</div>}
     </section>}
     <details><summary>All {edges.length} connections as a table</summary><div className="scroll"><table><thead><tr><th>Connection</th><th>Basis</th><th>Records</th><th>Amount</th><th/></tr></thead>

@@ -124,6 +124,10 @@ def main():
         for show in ("counted", "held"):
             page = timed(f"  lines behind one quarter, {show}", ask(api.chain_lines, **quarter, show=show))
             print(f"    {page['total']['lines']} lines")
+        found = timed("evidence search, one organization", ask(api.items, org_id="bulk-1", limit=50))
+        print(f"    {found['total']} items")
+        timed("  same, filtered by words", ask(api.items, org_id="bulk-1", text="Bulk Account 21", limit=50))
+        timed("recheck 50 saved items", ask(api.items_again, ref=[i["ref"] for i in found["items"]]))
         with db.connect(dsn) as conn:
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
                   len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))),

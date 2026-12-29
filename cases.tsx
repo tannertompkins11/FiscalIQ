@@ -3,7 +3,7 @@ import {MAX_CASES,MAX_ITEMS,check,readFile,writeFile,type Case,type CaseFile,typ
 export {money} from "./casefile"
 
 /** Cases live in this browser only. The API stays read-only and never learns about them. */
-type Store = {dataset:Dataset|null,cases:Case[],active:string,problem:string}
+type Store = {dataset:Dataset|null,cases:Case[],active:string,problem:string,locked?:boolean}
 let store:Store={dataset:null,cases:[],active:"",problem:""}
 const listeners=new Set<()=>void>()
 const slot=(d:Dataset)=>`fiscaliq.cases.${d}`
@@ -19,19 +19,21 @@ function read(dataset:Dataset){
     return {cases:(JSON.parse(text) as CaseFile).cases,problem:""}
   }catch{
     const aside=`${slot(dataset)}.damaged.${Date.now()}`
-    try{localStorage.setItem(aside,text);localStorage.removeItem(slot(dataset))}catch{/* Left where it is. */}
+    try{localStorage.setItem(aside,text);localStorage.removeItem(slot(dataset))}
+    catch{return {cases:[],locked:true,problem:`Saved cases could not be read, and there is no room to set them aside. They stay in this browser as ${slot(dataset)}. Changes made now are not saved. Export them to keep them.`}}
     return {cases:[],problem:`Saved cases could not be read. They were set aside in this browser as ${aside}.`}
   }
 }
 export function openCases(dataset:Dataset){
   if(store.dataset===dataset)return
-  const {cases,problem}=read(dataset)
-  tell({dataset,cases,active:cases[0]?.id??"",problem})
+  const found=read(dataset)
+  tell({dataset,active:found.cases[0]?.id??"",...found})
   // Another tab may change the same cases. The latest saved state wins in both.
-  addEventListener("storage",e=>{if(e.key===slot(dataset)){const {cases,problem}=read(dataset);tell({...store,cases,problem,active:cases.some(c=>c.id===store.active)?store.active:cases[0]?.id??""})}})
+  addEventListener("storage",e=>{if(e.key===slot(dataset)){const found=read(dataset),cases=found.cases;tell({...store,locked:false,...found,active:cases.some(c=>c.id===store.active)?store.active:cases[0]?.id??""})}})
 }
 function save(cases:Case[],active=store.active){
   let problem=""
+  if(store.locked)return tell({...store,cases,active}) // Never write over cases that could not be read.
   try{localStorage.setItem(slot(store.dataset!),writeFile(cases,store.dataset!))}catch{problem="The last change could not be saved in this browser. Export the case to keep it."}
   tell({...store,cases,active,problem})
 }

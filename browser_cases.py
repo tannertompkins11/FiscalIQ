@@ -170,6 +170,14 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     page.get_by_role("button", name="Check again").click()
     page.get_by_text("4 unchanged, 0 changed, 0 unavailable").wait_for()
 
+    # Cases do not depend on the organization list.
+    page.route("**/api/organizations?*", lambda route: route.fulfill(json=[]))
+    page.get_by_label("Sector").select_option("Energy")
+    page.get_by_text("No approved organizations match").wait_for()
+    page.get_by_text("4 unchanged, 0 changed, 0 unavailable").wait_for()
+    page.unroute("**/api/organizations?*")
+    page.get_by_label("Sector").select_option(index=0)
+
     # A case file moves references and notes. A file of the other dataset kind is refused.
     page.get_by_label("Import case file").set_input_files(exported)
     page.get_by_text("1 case imported.").wait_for()
@@ -198,6 +206,46 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     page.get_by_text("with doubtful reports left out").wait_for(state="detached")
     page.locator(".edge").first.wait_for()
     assert page.locator('.edge[aria-label*="lobbying reports cite"]').count() > before
+    tick.uncheck()
+    page.get_by_text("with doubtful reports left out").wait_for()
+
+    # Following a shared agency shows another organization's records. They are saved under their own organization.
+    shared = page.evaluate("""async()=>{
+      for(const o of await (await fetch('/api/organizations?year=2025')).json()){
+        const g=await (await fetch(`/api/graph?type=organization&id=${o.org_id}&year=2025&depth=2`)).json()
+        for(const e of g.edges.filter(e=>e.dst_type==='agency'||e.src_type==='agency')){
+          const r=await (await fetch('/api/evidence?'+new URLSearchParams({src_type:e.src_type,src_id:e.src_id,dst_type:e.dst_type,dst_id:e.dst_id,kind:e.kind,year:2025}))).json()
+          if(r.some(x=>x.record_type==='award_action'&&(!x.organizations.length||!x.organizations.includes(o.org_id))))return false
+        }}
+      return true}""")
+    assert shared
+
+    # A reply for a view that is gone is dropped.
+    held = []
+    page.route("**/api/graph?*", lambda route: held.append(route) if "type=organization" not in route.request.url else route.continue_())
+    page.locator(".node:not(.start)").last.click()
+    page.wait_for_timeout(200)
+    assert held
+    page.get_by_label("Calendar year").select_option("2024")
+    page.locator(".node.start").wait_for()
+    page.wait_for_timeout(500)
+    count = page.locator(".edge").count()
+    for route in held:
+        route.fulfill(json=dict(nodes=[dict(type="bill", id="stale", label="Stale", depth=1)], edges=[], truncated=False, doubtful_left_out=0))
+    page.wait_for_timeout(300)
+    assert page.locator(".node", has_text="Stale").count() == 0 and page.locator(".edge").count() == count
+    page.unroute("**/api/graph?*")
+
+    # Unreadable cases that cannot be set aside are never written over.
+    page.evaluate("localStorage.setItem('fiscaliq.cases.synthetic', '{broken')")
+    page.add_init_script("if(!sessionStorage.full){const set=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.includes('damaged'))throw Error('full');set.call(this,k,v)}}")
+    page.reload()
+    page.get_by_role("button", name="Investigations").click()
+    page.get_by_text("there is no room to set them aside").wait_for()
+    page.get_by_role("button", name="New case").click()
+    page.get_by_label("Case title").wait_for()
+    assert page.evaluate("localStorage.getItem('fiscaliq.cases.synthetic')") == "{broken"
+    page.evaluate("sessionStorage.setItem('full','no')")
     # Damaged storage is set aside and reported, not overwritten.
     page.evaluate("localStorage.setItem('fiscaliq.cases.synthetic', '{broken')")
     page.reload()

@@ -3,6 +3,7 @@ import argparse
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -21,7 +22,9 @@ def _write(sample, directory, name):
         raise SystemExit("Use a private directory outside the repository")
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = dest / f"{name}.staging.json"
-    with path.open("x", encoding="utf-8") as out:
+    if path.exists():  # A repeat of the same request is a new observation, never a reason to lose it.
+        path = dest / f"{name}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.staging.json"
+    with open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
         json.dump(sample, out, indent=2, default=str)
     print(f"{path}: {len(sample['records'])} unreviewed records, excluded {sample['excluded']}")
 
@@ -206,14 +209,14 @@ def main(argv=None):
         if not wanted:
             with db.connect(read_only=True) as conn:
                 wanted = [r["id"] for r in conn.execute(
-                    "SELECT DISTINCT fund_code AS id FROM funding_line WHERE fund_code IS NOT NULL ORDER BY 1 LIMIT 20"
+                    "SELECT fund_code AS id FROM funding_line WHERE fund_code IS NOT NULL GROUP BY 1 ORDER BY fund_code IN (SELECT fund_code FROM fund_code_law), 1 LIMIT 20"
                     if args.command == "capture-fund-codes" else
                     """SELECT DISTINCT law_id AS id FROM (SELECT law_id FROM fund_code_law JOIN funding_line USING (fund_code)
                          UNION SELECT substring(law_number FROM '^Public Law ([0-9]+-[0-9]+)$') FROM legislation
                            JOIN organization_bill USING (bill_id)
                          UNION SELECT listed_law_id FROM bill_relation JOIN organization_bill USING (bill_id)
                            WHERE outcome <> 'enacted' AND listed_law_id IS NOT NULL) l
-                       WHERE law_id NOT IN (SELECT law_id FROM enacted_law) ORDER BY 1 LIMIT 50""")]
+                       WHERE law_id IS NOT NULL AND law_id NOT IN (SELECT law_id FROM enacted_law) ORDER BY 1 LIMIT 50""")]
         if not wanted:
             raise SystemExit("Nothing on approved awards or cited bills is waiting")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

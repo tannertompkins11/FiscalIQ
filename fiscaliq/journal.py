@@ -6,11 +6,15 @@ Only the fields a connector uses are saved, never a raw response. Nothing can be
 capture finishes: an unfinished journal is not a capture and the loader refuses it.
 """
 from datetime import datetime, timezone
-import fcntl
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 from . import db
 from .transport import Capture, SourceError, require
@@ -30,6 +34,15 @@ def _text(value):
     return json.dumps(value, sort_keys=True, default=str, separators=(",", ":"))
 
 
+def _lock(file):
+    if fcntl:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        file.seek(2 ** 40)  # Windows locks a range, so take one byte far beyond the content.
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        file.seek(0)
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -44,9 +57,9 @@ class JournaledCapture(Capture):
         if self.path.is_relative_to(db.SQL.parent):
             raise ValueError("Use a private directory outside the repository")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.file = os.fdopen(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600), "r+b")
+        self.file = os.fdopen(os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600), "r+b")
         try:
-            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock(self.file)
         except OSError:
             self.file.close()
             raise SourceError("Another session is using this journal") from None
@@ -89,6 +102,9 @@ class JournaledCapture(Capture):
         else:
             self._append(header)
         self.saved = [e for e in entries if e["kind"] == "response"]
+        # A recheck counts only if it came after the last response was saved.
+        last = max((n for n, e in enumerate(entries) if e["kind"] == "response"), default=0)
+        self.checks = {e["response"]: e["checked_at"] for e in entries[last:] if e["kind"] == "recheck"}
         self.sessions = sum(e["kind"] == "session" for e in entries) + 1
         self._append(dict(kind="session", started_at=_now()))
 
@@ -115,6 +131,10 @@ class JournaledCapture(Capture):
             raise SourceChanged("The source changed since these pages were saved; start again")
         self.rechecked = page["retrieved_at"]
 
+    def _pause(self):
+        done = f", {len(self.checks)} checked again" if self.checks else ""
+        raise Paused(f"{len(self.saved)} responses saved in {self.sessions} sessions{done}")
+
     def _read(self, url, query=None):
         if self.at < len(self.saved):
             entry = self.saved[self.at]
@@ -124,7 +144,7 @@ class JournaledCapture(Capture):
             if self.saved and self.sessions > 1 and not self.rechecked:
                 self._again(self.saved[-1])  # Fail before spending a session on pages that will not fit.
             if self.spent == self.budget:
-                raise Paused(f"{len(self.saved)} responses saved in {self.sessions} sessions")
+                self._pause()
             body, page = self._fetch(url, query)
             self.spent += 1
             entry = dict(kind="response", page=page, body=body)
@@ -135,15 +155,24 @@ class JournaledCapture(Capture):
         return json.loads(_text(entry["body"])), len(self.pages) - 1
 
     def result(self):
-        """Finish only if the source still shows the same single responses and the same ends of every list."""
+        """Finish only if the source still shows the same single responses and the same ends of every list.
+
+        These requests count against the budget too, and each one passed is saved."""
         require(self.at == len(self.saved), "The journal holds responses this capture did not use; start again")
         ends = {}
-        for entry in self.saved:
+        for number, entry in enumerate(self.saved):
             request = entry["page"].get("request")
             listing = _text([entry["page"]["public_url"], {k: v for k, v in (request or {}).items() if k != "page"}])
-            first, _ = ends.get(listing, (entry, entry))
-            ends[listing] = first, entry
-        checked = {id(e): e for pair in ends.values() for e in pair}
-        for entry in checked.values():
-            self._again(entry)
-        return dict(super().result(), checks=dict(sessions=self.sessions, responses=len(self.saved), rechecked=len(checked), finished_at=_now()))
+            ends[listing] = ends.get(listing, (number,))[0], number
+        wanted = sorted({n for pair in ends.values() for n in pair})
+        for number in wanted:
+            if number in self.checks:
+                continue
+            if self.spent == self.budget:
+                self._pause()
+            self._again(self.saved[number])
+            self.spent += 1
+            self.checks[number] = self.rechecked
+            self._append(dict(kind="recheck", response=number, checked_at=self.rechecked))
+        return dict(super().result(), checks=dict(sessions=self.sessions, responses=len(self.saved), rechecked=len(wanted),
+                                                 first_recheck=min(self.checks[n] for n in wanted), finished_at=_now()))

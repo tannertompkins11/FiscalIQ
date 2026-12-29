@@ -2,10 +2,11 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -65,7 +66,7 @@ class HttpTransport:
                     raise SourceError(f"{parts.netloc} returned HTTP {exc.code}") from None
                 after = exc.headers.get("Retry-After", "") if exc.headers else ""
                 delay = int(after) if after.isdigit() else 2 ** attempt
-            except (URLError, TimeoutError) as exc:
+            except (OSError, HTTPException) as exc:  # Includes URLError, timeouts and a connection cut off mid-body.
                 if attempt == self.attempts:
                     raise SourceError(f"{parts.netloc} unreachable ({type(exc).__name__})") from None
                 delay = 2 ** attempt

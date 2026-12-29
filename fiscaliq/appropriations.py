@@ -123,7 +123,8 @@ def provisions(raw, law_id):
                 division=division, title=title, agency=agency, heading=heading, statute_page=page, fiscal_year=year,
                 excerpt=content if len(content) <= 700 else content[:699] + "…", **terms))
         else:
-            if match := YEAR.search(content):
+            # Only the clause that opens the act or a division sets the year. A general provision can name another one.
+            if (match := YEAR.search(content)) and "$" not in content and re.search(r"\bsums\b.*for the fiscal year|namely:$", content, re.I):
                 year = int(match[1])
                 act_year = year if division is None else act_year
             if "$" in content:

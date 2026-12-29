@@ -150,7 +150,7 @@ export function Live({meta}:{meta:Meta}){
       {error&&<p role="alert" className="problem">Some data could not be loaded. {error}</p>}
       {orgs.data&&!list.length&&<article>No approved organizations match this selection.</article>}
       {org&&explore&&<Explorer orgs={list} org={org.org_id} year={year} onOrg={F}/>}
-      {org&&view==="Investigations"&&<Workspace orgs={list} org={org.org_id} onOrg={F}/>}
+      {view==="Investigations"&&<Workspace orgs={list} org={org?.org_id??""} onOrg={F}/>}
       {org&&overview&&<><section className="metrics">
         {metrics.map(([k,name,sub])=>{
           const n=totals.data?.[k],p=before.data?.[k]

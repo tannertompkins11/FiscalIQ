@@ -158,8 +158,11 @@ def capture_funding(award_ids, transport, capture=Capture):
     wanted = set()
     details = {award_id: _award(out, award_id) for award_id in award_ids}
     organizations = {d[1] for d in details.values() if d[3]}
+    require(organizations, "Organization status unresolved")
     for award_id, (detail, uei, page, _) in details.items():
-        require(uei in organizations, "Organization status unresolved")
+        if uei not in organizations:
+            out.skip("organization_status_unresolved")  # Nothing about this recipient is kept.
+            continue
         if detail["total_account_obligation"] is None:
             out.skip("no_account_data")
             continue

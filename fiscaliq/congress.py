@@ -59,7 +59,13 @@ def capture(bill_ids, transport):
         match = BILL_ID.fullmatch(bill_id)
         require(match, "Invalid bill ID")
         url = BASE + "/".join(match.groups())
-        body, page = out.get(url, dict(format="json"))
+        try:
+            body, page = out.get(url, dict(format="json"))
+        except SourceError as exc:
+            if not str(exc).endswith("HTTP 404"):
+                raise
+            out.skip("bill_not_found")  # A mistyped or wrongly assumed number must not block the others.
+            continue
         bill = body["bill"]
         require((str(bill["congress"]), bill["type"].lower(), str(bill["number"])) == match.groups(),
                 "Unexpected bill")
@@ -75,4 +81,5 @@ def capture(bill_ids, transport):
             latest_action_on=latest.get("actionDate"), latest_action=latest.get("text"),
             committees=sorted(committees.values(), key=lambda c: c["system_code"])),
             version=bill.get("updateDateIncludingText") or bill.get("updateDate"))
+    require(out.records, "No requested bill was found")
     return out.result()

@@ -527,7 +527,14 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
                   dict(st=src_type, si=src_id, dt=dst_type, di=dst_id, k=kind, year=year, limit=limit, offset=offset, doubtful=doubtful))
     if not result:
         raise HTTPException(404, "No approved evidence for this relationship")
-    return result
+    # Whose evidence each record is. Following an agency or a bill shows records of other organizations too.
+    owners = {}
+    for r in rows(conn, """SELECT 'award_action' AS record_type, transaction_id AS native_id, org_id FROM contract_action WHERE transaction_id=ANY(%(ids)s)
+          UNION SELECT 'lda_filing', filing_id, org_id FROM lobbying WHERE filing_id=ANY(%(ids)s)
+          UNION SELECT 'fec_disbursement', g.transaction_id, a.org_id FROM pac_giving g JOIN affiliation a ON a.pac_id=g.pac_id AND g.paid_on>=a.valid_from
+            AND (a.valid_to IS NULL OR g.paid_on<=a.valid_to) WHERE g.transaction_id=ANY(%(ids)s) ORDER BY 3""", dict(ids=[r["native_id"] for r in result])):
+        owners.setdefault((r["record_type"], r["native_id"]), []).append(r["org_id"])
+    return [dict(r, organizations=owners.get((r["record_type"], r["native_id"]), [])) for r in result]
 
 
 @app.get("/", include_in_schema=False)
