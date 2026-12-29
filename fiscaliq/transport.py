@@ -75,6 +75,7 @@ class HttpTransport:
 
 class Capture:
     """Collects projected records, the pages they came from and counts of what was left out."""
+    limits = dict(pages=10, awards=120, account_years=60)
 
     def __init__(self, source, scope, transport):
         self.source, self.scope, self.transport = source, scope, transport
@@ -115,10 +116,11 @@ class Capture:
         require(isinstance(body, dict), "Expected a response object")
         return body, self._record(url, raw, query)
 
-    def add(self, kind, native_id, page, fields, version=None):
+    def add(self, kind, native_id, page, fields, version=None, line_sources=None):
         """`version` is the source's own update time for this record, where it publishes one."""
         self.records.append(dict(type=kind, native_id=native_id, page=page, fields=fields,
-                                 **({"source_version": version} if version else {})))
+                                 **({"source_version": version} if version else {}),
+                                 **({} if line_sources is None else {"line_sources": line_sources})))
 
     def skip(self, reason):
         self.excluded[reason] = self.excluded.get(reason, 0) + 1

@@ -43,6 +43,28 @@ class AwardWindow(Projected):
     transactions: list[WindowEntry]
 
 
+def _fits(rows, net, reductions):
+    if net - reductions < 0:
+        raise ValueError("Reductions leave a negative gross increase")
+    if rows == 1 and reductions != min(net, 0):
+        raise ValueError("One row is either an increase or a reduction")
+
+
+class LineSource(Projected):
+    """The rows one response gave to one funding line, by their place on that page."""
+    page: Annotated[int, Field(ge=0)]
+    positions: Annotated[list[Annotated[int, Field(ge=1, le=100)]], Field(min_length=1)]
+    obligation: Money
+    reductions: Annotated[Money, Field(le=0)]
+
+    @model_validator(mode="after")
+    def fits(self):
+        if len(set(self.positions)) != len(self.positions):
+            raise ValueError("Repeated row")
+        _fits(len(self.positions), self.obligation, self.reductions)
+        return self
+
+
 class FundingLine(Projected):
     federal_account: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}-[0-9]{4}$")]
     account_title: Text
@@ -55,6 +77,20 @@ class FundingLine(Projected):
     # How many source rows were added into this line, and the sum of the negative ones. Unknown in older captures.
     source_rows: Annotated[int, Field(ge=1)] | None = None
     source_reductions: Annotated[Money, Field(le=0)] | None = None
+
+    @model_validator(mode="after")
+    def reversals_fit(self):
+        """Recorded reversals must fit the net amount. A half-recorded pair is not knowledge."""
+        if (self.source_rows is None) != (self.source_reductions is None):
+            raise ValueError("Row count and reductions go together")
+        if self.source_rows is not None:
+            _fits(self.source_rows, self.obligation, self.source_reductions)
+        return self
+
+    def key(self):
+        """What makes two source rows part of one line: everything but the amount."""
+        return (self.federal_account, self.account_title, self.program_activity_code or "", self.program_activity_name or "",
+                self.fiscal_year, self.fiscal_period, self.fund_code or "")
 
 
 class CodeTotal(Projected):
@@ -70,6 +106,12 @@ class AwardFunding(Projected):
     account_obligation: Money
     lines: list[FundingLine]
     fund_codes: list[CodeTotal] = []
+
+    @model_validator(mode="after")
+    def distinct_lines(self):
+        if len({line.key() for line in self.lines}) != len(self.lines):
+            raise ValueError("Repeated funding line")
+        return self
 
 
 class FederalAccountYear(Projected):

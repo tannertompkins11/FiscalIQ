@@ -1,0 +1,179 @@
+/** Investigation cases: what is saved, how it is compared and what a report says. No React and no network here, so node can test it. */
+export type Dataset = "synthetic"|"production"
+export type Reversals = {source_rows:number|null,source_reductions:string|null,source_increases:string|null,reversals_known:boolean}
+export type SourcePage = {page:number|null,rows:number,positions:number[],obligation:string,reductions:string,public_url:string,request:unknown,retrieved_at?:string,payload_sha256?:string}
+export type Item = {ref:string,seal:string,org_id:string,kind:string,id:string,on_date:string,basis:"documented"|"assumed"|"doubtful",amount:string|null,measure:string|null,
+  title:string,detail:string,award_id:string|null,federal_account:string|null,bill_id:string|null,law_id:string|null,law_title:string|null,enacted_on:string|null,doubts:string[],
+  law_status:string|null,fund_code:string|null,locator:string|null,text_url:string|null,reversals:Reversals|null,
+  source:{source:string,native_id:string,public_url:string,request:unknown,retrieved_at:string,payload_sha256:string},pages:SourcePage[]}
+/** `snapshot` is null for evidence that was already unavailable when it came in from a file. */
+export type Saved = {ref:string,added_at:string,note:string,seal:string,snapshot:Item|null}
+export type Case = {id:string,title:string,question:string,created_at:string,updated_at:string,items:Saved[]}
+export type CaseFile = {format:"fiscaliq-cases",version:1,dataset:Dataset,cases:Case[]}
+export type Reply = {dataset:Dataset,checked_at:string,items:{ref:string,available:boolean,item:Item|null}[]}
+export type State = "unchanged"|"changed"|"unavailable"
+export type Checked = {saved:Saved,state:State,item:Item|null,changes:{label:string,before:string,now:string}[]}
+
+export const MAX_ITEMS=200,MAX_CASES=100
+export const kinds:Record<string,string> = {action:"Contract action",report:"Lobbying report",contribution:"PAC contribution",funding:"Award funding line",citation:"Bill citation"}
+export const bases:Record<string,string> = {documented:"Stated in a source record",assumed:"Partly assumed",doubtful:"Doubtful match"}
+export const states:Record<State,string> = {unchanged:"Unchanged since saved",changed:"Changed since saved",unavailable:"No longer in the approved records"}
+export const CAUTION="These records show what was reported and approved. That they share a bill, a law, an account or a period does not show that one led to another."
+export const UNKNOWN="Not recorded"
+
+/** Exact decimal text to dollars. Intl takes the text itself, so cents survive above Number.MAX_SAFE_INTEGER. */
+export const money=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format as unknown as (amount:string)=>string
+export const cents=(amount:string)=>{const m=/^(-?)(\d+)\.(\d\d)$/.exec(amount);if(!m)throw Error("Not an exact amount");return BigInt(m[1]+m[2]+m[3])}
+export const fromCents=(n:bigint)=>{const s=(n<0n?-n:n).toString().padStart(3,"0");return (n<0n?"-":"")+s.slice(0,-2)+"."+s.slice(-2)}
+
+/** Whether a funding line can be tied to one law, and if not, why. */
+export const held:Record<string,string> = {linked:"Linked to one enacted law",no_law_named:"Code names no law, such as ordinary annual funding",no_code:"No fund code recorded",
+  ambiguous_law:"Code names several laws",awaiting_review:"Awaiting review of the law's text",review_outdated:"Source changed since review",rejected:"Link rejected by a reviewer",
+  outside_period:"Reported before the law or account began",law_not_verified:"Enactment not confirmed",code_not_loaded:"Code list not loaded",
+  code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records",reviewer_not_authenticated:"Earlier approval must be repeated by an authenticated reviewer",
+  funding_contested:"Source gave conflicting funding records",recipient_mismatch:"Actions and funding name different recipients",award_unreconciled:"Award's lines do not match its stated total",
+  outside_mapping:"Recipient not approved for this organization on that date",no_current_action:"Award has no usable contract action"}
+
+const facts:[keyof Item,string][] = [["org_id","Organization"],["on_date","Date"],["basis","Basis"],["amount","Amount"],["measure","What the amount measures"],["title","Record"],["detail","Detail"],
+  ["award_id","Award"],["federal_account","Federal account"],["fund_code","Fund code"],["bill_id","Bill"],["law_id","Public law"],["enacted_on","Law enacted on"],["law_status","Law link"],["locator","Law text reviewed"],["doubts","Why it is doubtful"]]
+const shown=(item:Item,key:keyof Item):string=>{
+  const v=item[key]
+  if(key==="kind")return kinds[item.kind]??item.kind
+  if(v===null||v===undefined||Array.isArray(v)&&!v.length)return "None stated"
+  if(key==="amount")return money(v as string)
+  if(key==="basis")return bases[v as string]
+  if(key==="law_status")return held[v as string]??String(v)
+  if(key==="doubts")return (v as string[]).map(doubt).join("; ")
+  return String(v)
+}
+export const doubt=(d:string)=>d==="introduced_after_the_quarter"?"The assumed bill was introduced after this quarter":`Could also mean ${d}`
+const reversed=(item:Item):[string,string][]=>item.kind!=="funding"?[]:item.reversals?.reversals_known
+  ?[["Source rows added up",String(item.reversals.source_rows)],["Gross increases",money(item.reversals.source_increases!)],["Gross reductions",money(item.reversals.source_reductions!)]]
+  :[["Source rows added up",UNKNOWN],["Gross increases",UNKNOWN],["Gross reductions",UNKNOWN]]
+export const fields=(item:Item):[string,string][]=>[["Kind",shown(item,"kind")],...facts.map(([k,label])=>[label,shown(item,k)] as [string,string]),...reversed(item)]
+
+/** Match saved evidence with its present state. The seal decides, so nothing depends on how a value is displayed. */
+export function check(saved:Saved[],reply:Reply):Checked[]{
+  const now=new Map(reply.items.map(r=>[r.ref,r]))
+  return saved.map(s=>{
+    const found=now.get(s.ref)
+    if(!found)throw Error("The reply left out saved evidence")
+    if(!found.available||!found.item)return {saved:s,state:"unavailable",item:null,changes:[]}
+    if(found.item.seal===s.seal)return {saved:s,state:"unchanged",item:found.item,changes:[]}
+    const before=new Map(s.snapshot?fields(s.snapshot):[])
+    return {saved:s,state:"changed",item:found.item,changes:s.snapshot?fields(found.item).flatMap(([label,value])=>before.get(label)===value?[]:[{label,before:before.get(label)??"None stated",now:value}]):[]}
+  })
+}
+
+const list=(n:number[])=>n.length<2?String(n[0]):`${n.slice(0,-1).join(", ")} and ${n[n.length-1]}`
+/** Side by side, with what the records have in common and what they cannot be used for. Numbers refer to the columns, from 1. */
+export function compare(items:Item[]){
+  const labels=[...new Set(items.flatMap(i=>fields(i).map(([l])=>l)))]
+  const maps=items.map(i=>new Map(fields(i)))
+  const rows=labels.map(label=>{const values=maps.map(m=>m.get(label)??"Does not apply");return {label,values,same:values.every(v=>v===values[0])}})
+  const common:string[]=[]
+  for(const [key,name] of [["award_id","award"],["law_id","public law"],["bill_id","bill"],["federal_account","federal account"],["org_id","organization"]] as [keyof Item,string][]){
+    const groups=new Map<string,number[]>()
+    items.forEach((i,n)=>{if(i[key])groups.set(String(i[key]),[...groups.get(String(i[key]))??[],n+1])})
+    for(const [value,who] of groups)if(who.length>1)common.push(`Items ${list(who)} name the same ${name}: ${value}.`)
+  }
+  const limits=["Order in time does not show cause."]
+  const paid=items.filter(i=>i.amount!==null),measures=new Set(paid.map(i=>i.measure))
+  let difference:string|null=null
+  if(measures.size>1)limits.push("The amounts measure different things. They must not be added or subtracted.")
+  else if(items.length===2&&paid.length===2)difference=fromCents(cents(paid[1].amount!)-cents(paid[0].amount!))
+  if(items.some(i=>i.basis==="doubtful"))limits.push("At least one item is a doubtful bill match. It is not a confirmed relationship.")
+  if(items.some(i=>i.basis==="assumed"))limits.push("At least one item assumes the Congress of the bill. The report does not state it.")
+  if(items.some(i=>i.kind==="funding"&&!i.reversals?.reversals_known))limits.push("Reversals inside at least one funding line were not recorded. They are unknown, not zero.")
+  return {rows,common,difference,measure:difference===null?null:paid[0].measure,limits}
+}
+
+/** Sums per measure over distinct records. One PAC contribution can belong to two organizations and is added once. */
+export function sums(items:Item[]){
+  const seen=new Set<string>(),totals=new Map<string,{items:number,cents:bigint}>()
+  for(const i of items){
+    const key=i.kind+"|"+i.id
+    if(i.amount===null||!i.measure||seen.has(key))continue
+    seen.add(key)
+    const t=totals.get(i.measure)??{items:0,cents:0n}
+    totals.set(i.measure,{items:t.items+1,cents:t.cents+cents(i.amount)})
+  }
+  return [...totals].map(([measure,t])=>({measure,items:t.items,amount:fromCents(t.cents)}))
+}
+
+const REF=/^[^|\s]{1,100}\|(action|report|contribution|funding|citation)\|[^|]{1,300}$/
+const word=(v:unknown,max:number)=>{if(typeof v!=="string")throw Error("This is not a FiscalIQ case file");return v.slice(0,max)}
+const day=(v:unknown)=>{const s=word(v,40);if(Number.isNaN(Date.parse(s)))throw Error("This is not a FiscalIQ case file");return s}
+/** Read a case file. Only references, notes and seals are taken from it: every fact is asked for again from the database. */
+export function readFile(text:string,dataset:Dataset):Case[]{
+  let file:CaseFile
+  try{file=JSON.parse(text)}catch{throw Error("This is not a FiscalIQ case file")}
+  if(file?.format!=="fiscaliq-cases"||file.version!==1||!Array.isArray(file.cases))throw Error("This is not a FiscalIQ case file")
+  if(file.dataset!==dataset)throw Error(`This file belongs to a ${file.dataset==="production"?"public-records":"fictional"} database. Cases cannot move between the two`)
+  if(file.cases.length>MAX_CASES)throw Error("Too many cases in one file")
+  return file.cases.map(c=>{
+    if(!Array.isArray(c?.items)||c.items.length>MAX_ITEMS)throw Error("This is not a FiscalIQ case file")
+    const refs=c.items.map(i=>word(i?.ref,500))
+    if(refs.some(r=>!REF.test(r))||new Set(refs).size!==refs.length)throw Error("This is not a FiscalIQ case file")
+    return {id:word(c.id,60),title:word(c.title,200)||"Untitled case",question:word(c.question,4000),created_at:day(c.created_at),updated_at:day(c.updated_at),
+      items:c.items.map(i=>({ref:i.ref,added_at:day(i.added_at),note:word(i.note,4000),seal:word(i.seal,64),snapshot:null}))}
+  })
+}
+export const writeFile=(cases:Case[],dataset:Dataset)=>JSON.stringify({format:"fiscaliq-cases",version:1,dataset,cases} satisfies CaseFile,null,2)
+
+export type Report = {dataset:Dataset,made_at:string,checked_at:string,case:Pick<Case,"title"|"question"|"created_at">,items:Checked[]}
+const unavailable=(c:Checked)=>{const [org,kind,...id]=c.saved.ref.split("|");return {org,kind:kinds[kind]??kind,id:id.join("|")}}
+const banner=(d:Dataset)=>d==="synthetic"?["FICTIONAL DATA","Every name, record and amount in this report is simulated."]
+  :["PRIVATE WORKING PAPER","Drawn from approved public records. It has not been cleared for publication."]
+/** What a report is about, without when it was made: two reports with the same digest hold the same evidence and notes. */
+export const essence=(r:Report)=>JSON.stringify([r.dataset,r.case.title,r.case.question,r.items.map(c=>[c.saved.ref,c.state,c.item?.seal??null,c.saved.note])])
+
+const html=(s:string)=>s.replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`)
+const OFFICIAL=/^https:\/\/(lda\.gov|api\.open\.fec\.gov|api\.congress\.gov|api\.usaspending\.gov|www\.govinfo\.gov|www\.congress\.gov)\//
+/** Only an official address becomes a link. A simulated or unexpected one is printed as text. */
+const address=(url:string)=>OFFICIAL.test(url)?`<a href="${html(url)}">${html(url)}</a>`:`<code>${html(url)}</code>`
+function evidence(c:Checked,n:number){
+  const i=c.item!,p=i.source
+  return `<section class="item"><h3>${n}. ${html(i.title)}</h3><p class="state ${c.state}">${html(states[c.state])}. ${html(bases[i.basis])}.</p>
+<table>${fields(i).filter(([l,v])=>l!=="Record"&&v!=="None stated").map(([l,v])=>`<tr><th>${html(l)}</th><td>${html(v)}</td></tr>`).join("")}</table>
+${c.state==="changed"?`<h4>What changed since it was saved on ${html(c.saved.added_at.slice(0,10))}</h4>${c.changes.length?`<table><tr><th>Field</th><th>Saved</th><th>Now</th></tr>${c.changes.map(x=>`<tr><td>${html(x.label)}</td><td>${html(x.before)}</td><td>${html(x.now)}</td></tr>`).join("")}</table>`:"<p>The saved values are not available, or only a linked record changed.</p>"}`:""}
+${c.saved.note?`<h4>Note by the investigator</h4><p class="note">${html(c.saved.note)}</p>`:""}
+<h4>Source</h4><p>${html(p.source)} ${html(p.native_id)}. Retrieved ${html(p.retrieved_at)}.<br>${address(p.public_url)}${p.request?`<br>Request <code>${html(JSON.stringify(p.request))}</code>`:""}<br>SHA-256 <code>${html(p.payload_sha256)}</code></p>
+${i.kind!=="funding"?"":i.pages.length?`<h4>Source pages this amount was added up from</h4><table class="pages"><tr><th>Page</th><th>Rows</th><th>Net</th><th>Reductions</th><th>Response</th></tr>${i.pages.map(g=>`<tr><td>${html(String(g.page??"?"))}</td><td>${html(g.positions.join(", "))}</td><td>${html(money(g.obligation))}</td><td>${html(money(g.reductions))}</td><td>${address(g.public_url)}<br><code>${html(JSON.stringify(g.request))}</code><br>Retrieved ${html(g.retrieved_at??"")}<br>SHA-256 <code>${html(g.payload_sha256??"")}</code></td></tr>`).join("")}</table>`:"<p>The source pages of this line were not kept when it was captured.</p>"}</section>`
+}
+/** One self-contained page. It loads nothing and runs nothing. */
+export function reportHTML(r:Report,digest:string){
+  const live=r.items.filter(c=>c.item),sure=live.filter(c=>c.item!.basis==="documented"),assumed=live.filter(c=>c.item!.basis==="assumed"),doubtful=live.filter(c=>c.item!.basis==="doubtful"),gone=r.items.filter(c=>!c.item)
+  const [head,text]=banner(r.dataset);let n=0
+  const part=(title:string,intro:string,items:Checked[])=>items.length?`<h2>${title}</h2><p>${intro}</p>${items.map(c=>evidence(c,++n)).join("")}`:""
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${html(r.case.title)} · FiscalIQ evidence report</title>
+<style>body{font:15px/1.5 "Segoe UI",Arial,sans-serif;color:#152f41;max-width:900px;margin:30px auto;padding:0 20px}h1{margin:.2em 0}h2{border-top:2px solid #102a40;padding-top:14px;margin-top:34px}h4{margin:14px 0 4px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;vertical-align:top;border-top:1px solid #d9e2e7;padding:6px 10px 6px 0;overflow-wrap:anywhere}section>table:first-of-type th{width:30%}section th{font-weight:600;color:#536979}.pages td:nth-child(-n+4){white-space:nowrap}.banner{background:#fff2d8;border:1px solid #efdfba;padding:10px 14px}.item{border:1px solid #d9e2e7;border-radius:8px;padding:14px 18px;margin:14px 0;break-inside:avoid-page}.state{font-weight:600}.changed,.unavailable{color:#7a2718}.note{white-space:pre-wrap;background:#f3f7fa;padding:10px}code{font-size:12px;overflow-wrap:anywhere}</style></head><body>
+<p class="banner"><b>${head}</b> ${text}</p><h1>${html(r.case.title)}</h1>${r.case.question?`<p class="note">${html(r.case.question)}</p>`:""}
+<p>Made ${html(r.made_at)}. All ${r.items.length} items were checked against the database at ${html(r.checked_at)}: ${(["unchanged","changed","unavailable"] as State[]).map(s=>`${r.items.filter(c=>c.state===s).length} ${s}`).join(", ")}.</p>
+<p><b>${CAUTION}</b> No finding of wrongdoing is made or implied. Notes are the investigator's own words, not findings of FiscalIQ.</p>
+${sums(live.map(c=>c.item!)).length?`<h2>Amounts in this case</h2><p>Sums of the saved items only, not totals for an organization. Different measures can describe the same money and must never be added.</p><table><tr><th>Measure</th><th>Items</th><th>Sum</th></tr>${sums(live.map(c=>c.item!)).map(t=>`<tr><td>${html(t.measure)}</td><td>${t.items}</td><td>${html(money(t.amount))}</td></tr>`).join("")}</table>`:""}
+${part("Stated in source records","Each item is stated by its source. Organizations were matched to records by a reviewer.",sure)}
+${part("Partly assumed","The report cites a bill number without its Congress. The Congress is assumed from the filing year.",assumed)}
+${part("Doubtful matches, not confirmed","The assumed Congress conflicts with a loaded record. Do not treat these as relationships.",doubtful)}
+${gone.length?`<h2>No longer available</h2><p>These references were saved earlier and are no longer in the approved records. Their content is left out on purpose.</p><table><tr><th>Kind</th><th>Organization</th><th>Record</th><th>Saved</th></tr>${gone.map(c=>{const u=unavailable(c);return `<tr><td>${html(u.kind)}</td><td>${html(u.org)}</td><td>${html(u.id)}</td><td>${html(c.saved.added_at.slice(0,10))}</td></tr>`}).join("")}</table>`:""}
+<h2>About this report</h2><p>Hashes identify the exact responses FiscalIQ read. Obligations are commitments, not payments. Evidence digest, SHA-256: <code>${html(digest)}</code></p></body></html>`
+}
+
+/** A cell that a spreadsheet could run as a formula is made plain text. Amounts are exact decimals and stay numbers. */
+const cell=(v:string|null|undefined,number=false)=>{const s=v??"";return `"${(!number&&/^[\s]*[=+\-@\t\r]/.test(s)?"'"+s:s).replace(/"/g,'""')}"`}
+export function reportCSV(r:Report){
+  const head=["dataset","status","basis","kind","organization","date","record","detail","amount","measure","award","federal_account","fund_code","bill","law","law_link","doubts",
+    "source_rows","gross_increases","gross_reductions","note","saved_at","checked_at","source_url","source_sha256","retrieved_at","source_pages"]
+  const lines=r.items.map(c=>{
+    const i=c.item
+    if(!i){const u=unavailable(c);return [cell(r.dataset),cell(c.state),cell(""),cell(u.kind),cell(u.org),cell(""),cell(u.id),...Array(13).fill(cell("")),cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),...Array(4).fill(cell(""))]}
+    const v=i.reversals,known=v?.reversals_known,gross=(x:string|null|undefined)=>i.kind!=="funding"?cell(""):known?cell(x,true):cell(UNKNOWN)
+    return [cell(r.dataset),cell(c.state),cell(i.basis),cell(kinds[i.kind]),cell(i.org_id),cell(i.on_date),cell(i.title),cell(i.detail),cell(i.amount,true),cell(i.measure),cell(i.award_id),cell(i.federal_account),cell(i.fund_code),
+      cell(i.bill_id),cell(i.law_id),cell(i.law_status),cell(i.doubts.map(doubt).join("; ")),gross(v?.source_rows==null?null:String(v.source_rows)),gross(v?.source_increases),gross(v?.source_reductions),
+      cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),cell(i.source.public_url),cell(i.source.payload_sha256),cell(i.source.retrieved_at),
+      cell(i.pages.map(p=>`page ${p.page} rows ${p.positions.join(" ")} sha256 ${p.payload_sha256}`).join("; "))]
+  })
+  return "\ufeff"+[head.map(h=>cell(h)),...lines].map(l=>l.join(",")).join("\r\n")+"\r\n"
+}
+export const reportJSON=(r:Report,digest:string)=>JSON.stringify({format:"fiscaliq-report",version:1,dataset:r.dataset,notice:banner(r.dataset).join(". ")+" "+CAUTION,made_at:r.made_at,checked_at:r.checked_at,evidence_digest:digest,
+  case:r.case,sums:sums(r.items.flatMap(c=>c.item??[])),items:r.items.map(c=>({ref:c.saved.ref,saved_at:c.saved.added_at,note:c.saved.note,state:c.state,changes:c.changes,evidence:c.item}))},null,2)

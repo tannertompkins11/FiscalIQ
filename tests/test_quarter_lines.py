@@ -69,7 +69,10 @@ class LineCase(ApiCase):
         total = sum(Decimal(r["obligation"]) for r in lines)
         self.assertEqual([r["position"] for r in lines], list(range(1, len(lines) + 1)))
         self.assertEqual({total}, {Decimal(point["obligation"]), Decimal(last["total"]["obligation"]), Decimal(lines[-1]["running"])})
-        self.assertEqual(Decimal(last["total"]["increases"]) + Decimal(last["total"]["decreases"]), total)
+        if last["total"]["unrecorded_lines"]:
+            self.assertEqual((last["total"]["increases"], last["total"]["decreases"]), (None, None))
+        else:
+            self.assertEqual(Decimal(last["total"]["increases"]) + Decimal(last["total"]["decreases"]), total)
         with db.connect(self.dsn) as conn:
             self.assertEqual(reconcile.quarter_differences(conn), [])
             self.assertEqual(reconcile.law_quarters(conn)[where.get("org", ORG), where.get("law", LAW), date.fromisoformat(quarter)], (len(lines), total * 100))
@@ -109,7 +112,7 @@ class QuarterLineTests(LineCase):
         with db.connect(self.dsn) as conn:
             conn.execute("UPDATE award_funding_line SET source_rows=NULL, source_reductions=NULL")
         total = self.get("/lines", quarter=QUARTER)["total"]
-        self.assertEqual((total["source_rows"], total["decreases"]), (None, "0.00"))
+        self.assertEqual((total["source_rows"], total["increases"], total["decreases"], total["recorded"]), (None, None, None, None))
         self.proven()
 
     def test_accounts_shared_by_awards_and_awards_with_several_accounts(self):
@@ -223,9 +226,11 @@ class BasisTests(LineCase):
         with db.connect(self.dsn) as conn:
             self.assertEqual(reconcile.citation_differences(conn), [])
             self.assertEqual(reconcile.related_differences(conn), [])
+            self.assertEqual(reconcile.standing_differences(conn), [])
             return reconcile.citations_by_basis(conn)
 
-    def laws(self, **params):
+    def laws(self, citations="all", **params):
+        params["citations"] = citations
         return {r["law_id"]: r for r in self.get(law=None, fiscal_year=2024, **params)["laws"]}
 
     def test_assumed_citations_never_enter_the_stated_counts(self):
@@ -251,7 +256,7 @@ class BasisTests(LineCase):
         # In 2025 "S. 99001" may still mean the 2023 bill. In 2023 it could not mean the 2025 one.
         laws = self.laws()
         self.assertEqual((laws["118-9901"]["ambiguous_filings"], laws["119-9901"]["ambiguous_filings"]), (0, 2))
-        self.assertEqual({tuple(c["doubts"]) for c in self.get(law="119-9901")["citations"]}, {("118-s-99001",)})
+        self.assertEqual({tuple(c["doubts"]) for c in self.get(law="119-9901", citations="all")["citations"]}, {("118-s-99001",)})
         self.assertEqual({c["doubts"] for c in self.get()["citations"]}, {None})
         # Naming the Congress removes the doubt and picks one bill only.
         self.report("S. 99001 (118th Congress)", year=2025, quarter=3)
@@ -264,14 +269,14 @@ class BasisTests(LineCase):
             conn.execute("UPDATE legislation SET introduced='2025-08-01' WHERE bill_id='119-s-99001'")
             conn.execute("DELETE FROM legislation WHERE bill_id='118-s-99001'")
         self.assertEqual(self.agree()[ORG, "119-9901", False][3], 1)
-        self.assertEqual([c["doubts"] for c in self.get(law="119-9901")["citations"]], [["introduced_after_the_quarter"], None])
+        self.assertEqual([c["doubts"] for c in self.get(law="119-9901", citations="all")["citations"]], [["introduced_after_the_quarter"], None])
 
     def test_the_chamber_is_part_of_the_number(self):
         self.report("H.R. 99001", year=2024, quarter=3)
         self.assertEqual(self.laws()[LAW]["filings"], 4)
 
     def test_related_bills_stay_apart_from_cited_ones(self):
-        data = self.get(law=None, fiscal_year=2024)
+        data = self.get(law=None, fiscal_year=2024, citations="all")
         related = {r["bill_id"]: r for r in data["related"]}
         self.assertEqual(set(related), {"118-hr-90001", "119-hr-90001"})
         row = related["118-hr-90001"]

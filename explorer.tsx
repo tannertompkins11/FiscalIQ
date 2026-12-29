@@ -1,13 +1,14 @@
 import {useEffect,useState} from "react"
+import {SaveButton} from "./cases"
 import {Link,short,usd,useApi} from "./live"
 
 type Node = {type:string,id:string,label:string,depth:number}
 type Edge = {src_type:string,src_id:string,dst_type:string,dst_id:string,kind:string,basis:"reviewed"|"documented"|"inferred",
-  records:number,inferred_records:number,amount:string|null,measure:string|null}
-type Graph = {nodes:Node[],edges:Edge[],truncated:boolean}
+  records:number,inferred_records:number,doubtful_records:number,amount:string|null,measure:string|null}
+type Graph = {nodes:Node[],edges:Edge[],truncated:boolean,doubtful_left_out:number}
 const supportLabels:Record<string,string> = {fund_code:"Code definition",fund_code_listing:"Account listing",enacted_law:"Enactment",law_text:"Law text",treasury_account:"Treasury account"}
 type Support = {record_type:string,source:string,native_id:string,retrieved_at:string,payload_sha256:string,public_url:string}
-type Proof = {support:Support[]|null,basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
+type Proof = {doubtful:boolean,record_type:string|null,support:Support[]|null,basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
   native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null,locator:string|null,text_url:string|null}
 
 const types:Record<string,string> = {organization:"Organization",recipient:"Contract recipient",lda_client:"Lobbying client",committee:"Political committee",
@@ -21,15 +22,18 @@ const src=(e:Edge)=>nodeKey(e.src_type,e.src_id),dst=(e:Edge)=>nodeKey(e.dst_typ
 const edgeKey=(e:Edge)=>[src(e),dst(e),e.kind].join("|")
 const cut=(s:string,n:number)=>s.length>n?s.slice(0,n-1)+"…":s
 const query=(o:Record<string,string|number>)=>new URLSearchParams(Object.entries(o).map(([k,v])=>[k,String(v)])).toString()
+/** The evidence item behind one record of a connection, where it is one that a case can hold. */
+const ref=(e:Edge,p:Proof)=>p.record_type==="award_action"?`action|${p.native_id}`:p.record_type==="fec_disbursement"?`contribution|${p.native_id}`:p.record_type==="lda_filing"&&e.kind==="cited_bill"?`citation|${p.native_id}:${e.dst_id}`:""
 const amount=(e:Edge)=>e.amount!==null?short(e.amount):e.basis==="reviewed"?"approved":`${e.records} ${e.records===1?"record":"records"}`
 
 export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}[],org:string,year:number,onOrg:(id:string)=>void}){
-  const base=useApi<Graph>(`/api/graph?${query({type:"organization",id:org,year,depth:2})}`)
+  const [doubts,D]=useState(false),seen={year,doubtful:String(doubts)}
+  const base=useApi<Graph>(`/api/graph?${query({type:"organization",id:org,depth:2,...seen})}`)
   const [extra,X]=useState<{nodes:Node[],edges:Edge[],truncated:boolean}>({nodes:[],edges:[],truncated:false})
   const [open,O]=useState<string[]>([]),[picked,P]=useState<Edge|null>(null),[problem,B]=useState("")
-  const view=org+year
+  const view=org+year+doubts
   useEffect(()=>{X({nodes:[],edges:[],truncated:false});O([]);P(null);B("")},[view])
-  const proof=useApi<Proof[]>(picked&&`/api/evidence?${query({src_type:picked.src_type,src_id:picked.src_id,dst_type:picked.dst_type,dst_id:picked.dst_id,kind:picked.kind,year})}`)
+  const proof=useApi<Proof[]>(picked&&`/api/evidence?${query({src_type:picked.src_type,src_id:picked.src_id,dst_type:picked.dst_type,dst_id:picked.dst_id,kind:picked.kind,...seen})}`)
   if(base.error)return <p role="alert" className="problem">Connections could not be loaded. {base.error}</p>
   if(!base.data)return <article>Loading connections…</article>
 
@@ -55,7 +59,7 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
     const k=nodeKey(n.type,n.id)
     if(open.includes(k))return
     try{
-      const r=await fetch(`/api/graph?${query({type:n.type,id:n.id,year})}`)
+      const r=await fetch(`/api/graph?${query({type:n.type,id:n.id,...seen})}`)
       if(!r.ok)throw Error(`Request failed (${r.status})`)
       const g:Graph=await r.json()
       X(x=>({truncated:x.truncated||g.truncated,edges:[...x.edges,...g.edges],
@@ -68,6 +72,7 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
   return <article className="explorer">
     <label>Organization<select value={org} onChange={e=>onOrg(e.target.value)}>{orgs.map(o=><option key={o.org_id} value={o.org_id}>{o.name}</option>)}</select></label>
     <p>Select a box to follow its other connections. Select a line to see the records behind it.</p>
+    <label className="tick"><input type="checkbox" checked={doubts} onChange={e=>D(e.target.checked)}/> Include doubtful bill matches{base.data.doubtful_left_out>0&&` (${base.data.doubtful_left_out} ${base.data.doubtful_left_out===1?"connection":"connections"} with doubtful reports left out)`}</label>
     <div className="legend"><span><i className="reviewed"/>Approved by a reviewer</span><span><i className="documented"/>Stated in a source record</span><span><i className="inferred"/>Partly assumed</span></div>
     {problem&&<p role="alert" className="problem">{problem}</p>}
     {(base.data.truncated||extra.truncated)&&<p className="problem">Some connections are hidden because this view reached its size limit.</p>}
@@ -88,14 +93,15 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
       <h3>{describe(picked)}</h3>
       {picked.amount!==null&&<p>{usd(picked.amount)} · {picked.measure} · {year}</p>}
       {picked.basis==="documented"&&picked.inferred_records>0&&<p>{picked.inferred_records} of {picked.records} records rely on an assumption, noted below.</p>}
+      {picked.doubtful_records>0&&doubts&&<p className="problem">{picked.doubtful_records} of {picked.records} records are doubtful matches: another loaded bill fits the same number, or the bill came later. They do not confirm a relationship.</p>}
       {proof.error&&<p role="alert" className="problem">Evidence could not be loaded. {proof.error}</p>}
       {proof.data&&<div className="scroll"><table><thead><tr><th>Date</th><th>Basis</th><th>What the record shows</th><th>Amount</th><th>Origin</th></tr></thead><tbody>
-        {proof.data.map((p,i)=><tr key={i}><td className="date">{p.on_date??p.decided_at?.slice(0,10)??"Undated"}</td><td>{p.basis}</td><td>{p.rationale}{p.locator&&p.text_url&&<><br/><span>{picked.kind==="appropriation"?"Account stated in":"Reviewed against the law text"}: {p.locator} </span><Link url={p.text_url}/>
+        {proof.data.map((p,i)=><tr key={i}><td className="date">{p.on_date??p.decided_at?.slice(0,10)??"Undated"}</td><td>{p.doubtful?"doubtful":p.basis}</td><td>{p.rationale}{p.locator&&p.text_url&&<><br/><span>{picked.kind==="appropriation"?"Account stated in":"Reviewed against the law text"}: {p.locator} </span><Link url={p.text_url}/>
             {p.support&&<details><summary>Review sources · {p.decided_at?.slice(0,10)}</summary>
               {p.support.map(s=><div key={s.record_type}><b>{supportLabels[s.record_type]}</b> · {s.source} {s.native_id} · {s.retrieved_at.slice(0,10)}
                 <br/><span title={s.payload_sha256}>SHA-256 {s.payload_sha256.slice(0,10)}… </span><Link url={s.public_url}/></div>)}
             </details>}</>}</td><td>{p.amount===null?"—":usd(p.amount)}</td>
-          <td>{p.reviewer?<>Approved by {p.reviewer} </>:<>{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>SHA-256 {p.payload_sha256?.slice(0,10)}… · retrieved {p.retrieved_at?.slice(0,10)}</span><br/></>}<Link url={p.public_url}/></td></tr>)}</tbody></table>
+          <td>{p.reviewer?<>Approved by {p.reviewer} </>:<>{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>SHA-256 {p.payload_sha256?.slice(0,10)}… · retrieved {p.retrieved_at?.slice(0,10)}</span><br/></>}<Link url={p.public_url}/>{ref(picked,p)&&<SaveButton item={`${org}|${ref(picked,p)}`} name={p.native_id!}/>}</td></tr>)}</tbody></table>
         {proof.data[0].total_records>proof.data.length&&<p>Showing {proof.data.length} of {proof.data[0].total_records} records.</p>}</div>}
     </section>}
     <details><summary>All {edges.length} connections as a table</summary><div className="scroll"><table><thead><tr><th>Connection</th><th>Basis</th><th>Records</th><th>Amount</th><th/></tr></thead>

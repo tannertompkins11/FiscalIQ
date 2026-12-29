@@ -58,7 +58,7 @@ class ReviewRevisionTests(DatabaseCase):
     def test_absent_award_code_is_not_an_explicit_zero(self):
         with db.connect(self.dsn) as conn:
             conn.execute("DELETE FROM award_fund_code WHERE award_id=%s AND fund_code='XA'", (AWARD,))
-            conn.execute("""UPDATE award_funding_line SET obligation=CASE WHEN fiscal_period=5 THEN 10 ELSE -10 END
+            conn.execute("""UPDATE award_funding_line SET source_rows=NULL, source_reductions=NULL, obligation=CASE WHEN fiscal_period=5 THEN 10 ELSE -10 END
                           WHERE award_id=%s AND fund_code='XA'""", (AWARD,))
             mismatch = "SELECT 1 FROM award_code_mismatch WHERE award_id=%s AND fund_code='XA'"
             self.assertIsNotNone(conn.execute(mismatch, (AWARD,)).fetchone())

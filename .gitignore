@@ -6,3 +6,4 @@ private_evidence/
 raw_data/
 *.review.json
 *.staging.json
+*.journal*

@@ -105,7 +105,7 @@ def _awards(url, body=None):
         body["results"].reverse()  # Newest first, as requested.
         return json.dumps(body).encode()
     elif url == spending.FUNDING:
-        rows = _funding(*map(int, body["award_id"].split("_")[-2:]))
+        rows = sorted(_funding(*map(int, body["award_id"].split("_")[-2:])), key=lambda r: (r["reporting_fiscal_year"], r["reporting_fiscal_month"]))  # As requested.
     elif "/federal_accounts/" in url:
         code, year = urlsplit(url).path.split("/")[-2], int(parse_qs(urlsplit(url).query)["fiscal_year"][0])
         k = int(code[-1])
