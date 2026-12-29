@@ -40,6 +40,9 @@ with sync_playwright() as p:
         page.locator(".laws").screenshot(path=f"{SHOTS}/appropriations.png")
     # Every cited bill is counted, and the chain states what it cannot show.
     chains = page.locator(".chains")
+    assert chains.get_by_label("Bill citations").input_value() == "stated"
+    chains.get_by_text("No enacted law is cited on this basis.").wait_for()
+    chains.get_by_label("Bill citations").select_option("all")
     chains.get_by_text("bills cited in all loaded years").wait_for()
     assert "not that lobbying led to a law or an award" in chains.inner_text() and "not enacted under that number" in chains.inner_text()
     chains.locator("tbody tr", has_text="P.L. 118-9901").get_by_role("button").press("Enter")
@@ -48,10 +51,80 @@ with sync_playwright() as p:
     assert "Congress assumed from the filing year" in chains.inner_text()
     chains.locator(".quarter-data summary").press("Enter")
     table = chains.get_by_role("table", name="Calendar quarter evidence")
-    assert table.locator("tbody tr").count() == 7 and "No reviewed link" in table.inner_text()
+    assert table.locator("tbody tr").count() == 8 and "No reviewed link" in table.inner_text()
     assert chains.locator('span[title*="/synthetic/law/118-9901"]').count() >= 5
+    chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")
+    chains.get_by_text("The running total matches the quarter.").wait_for()
+    # Related bills are listed apart, and the stated-only basis removes every assumed link.
+    related = chains.get_by_role("table", name="Related bills that became law")
+    assert "CRS lists this bill as contained in the law" in related.inner_text() and "$" not in related.inner_text()
     if SHOTS:
         chains.screenshot(path=f"{SHOTS}/chains.png")
+    chains.get_by_label("Bill citations").select_option("stated")
+    chains.get_by_text("No enacted law is cited on this basis.").wait_for()
+    assert chains.locator(".timeline").count() == 0
+    # Paging: a changed set of lines is refused, and the reader is told.
+    chains.get_by_label("Bill citations").select_option("all")
+    page.route("**/lines?*", lambda route: route.fulfill(status=409, body="{}"))
+    chains.locator(".quarter-data summary").press("Enter")  # The chosen law stays open when the basis changes back.
+    chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")
+    chains.get_by_text("These lines changed while you were reading.").wait_for()
+    page.unroute("**/lines?*")
+    chains.get_by_role("button", name="Start again").press("Enter")
+    chains.get_by_text("The running total matches the quarter.").wait_for()
+    # Keep the server's closing balance unchanged and corrupt a single observation.
+    toggle = chains.get_by_role("button", name="2024 Q2, show lines")
+    def altered(route):
+        response = route.fetch()
+        data = response.json()
+        data["lines"][0]["obligation"] = "225000000.01"
+        route.fulfill(response=response, json=data)
+    toggle.press("Enter")
+    page.route("**/lines?*", altered)
+    toggle.press("Enter")
+    chains.get_by_text("These funding lines do not reconcile.", exact=False).wait_for()
+    assert not chains.get_by_text("The running total matches the quarter.").count()
+    page.unroute("**/lines?*")
+
+    # Legacy records can prove the net but not the underlying split.
+    def legacy(route):
+        response = route.fetch()
+        data = response.json()
+        for key in ("total", "counted"):
+            data[key].update(source_rows=None, increases=None, decreases=None)
+        for row in data["lines"]:
+            row.update(source_rows=None, source_reductions=None)
+        route.fulfill(response=response, json=data)
+    toggle.press("Enter")
+    page.route("**/lines?*", legacy)
+    toggle.press("Enter")
+    chains.get_by_text("Gross increases and reductions unavailable", exact=False).wait_for()
+    assert "Net $225,000,000.00" in chains.locator(".lines").inner_text()
+    page.unroute("**/lines?*")
+    # Validate signed running totals independently across a page boundary and back.
+    def split_page(route):
+        from urllib.parse import parse_qs, urlsplit
+        start = int(parse_qs(urlsplit(route.request.url).query)["offset"][0])
+        response = route.fetch(url=route.request.url.replace("offset=25", "offset=0"))
+        data = response.json()
+        data["offset"] = start
+        line = data["lines"][0]
+        data["lines"] = [dict(line, position=i+1, obligation="9000001.00" if i<25 else "-25.00",
+                              running=f"{(i+1)*9000001}.00" if i<25 else "225000000.00",
+                              source_rows=1, source_reductions="0.00" if i<25 else "-25.00")
+                         for i in range(start, min(start+25,26))]
+        for key in ("total", "counted"):
+            data[key].update(lines=26, source_rows=26, increases="225000025.00", decreases="-25.00")
+        route.fulfill(response=response, json=data)
+    toggle.press("Enter")
+    page.route("**/lines?*", split_page)
+    toggle.press("Enter")
+    chains.get_by_role("button", name="Next", exact=True).press("Enter")
+    chains.get_by_text("The running total matches the quarter.").wait_for()
+    assert "Lines 26 to 26" in chains.locator(".lines").inner_text()
+    chains.get_by_role("button", name="Previous", exact=True).press("Enter")
+    chains.get_by_text("Lines 1 to 25", exact=False).wait_for()
+    page.unroute("**/lines?*")
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
     count = page.locator(".node").count()

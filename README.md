@@ -38,4 +38,8 @@ See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
 
 See [USAspending pilot](docs/SPENDING.md) and the [publication gate](docs/PUBLICATION_GATE.md). Keep all real-data staging files outside this repository.
 
-In the offline Influence Explorer, expand **Trace a cited bill to award records** for a separate fictional Meridian Vale case. Expand **Quarterly totals and reporting gaps** for exact amounts. This case covers all loaded years and stays fixed when the overview filters change.
+In the offline Influence Explorer, expand **Trace a cited bill to award records** for a separate fictional Meridian Vale case. Expand **Quarterly totals and reporting gaps** for exact amounts. Select an amount to see the award lines behind it. This case covers all loaded years and stays fixed when the overview filters change.
+
+### Single-file preview
+
+After `npm run build`, run `python build_preview.py`. Open `FiscalIQ_Demo.html` and select **Influence Explorer → Trace a cited bill to award records → Quarterly totals and reporting gaps**. A quarter amount opens the counted lines. The first quarter of 2023 has an excluded line you can inspect. This fictional preview cannot connect to a database, even when served over HTTP. Use the regular application for the API.

@@ -140,6 +140,17 @@ class ChainTests(ApiCase):
         for row in [detail["law"], *detail["citations"]]:
             row.pop("retrieved_at")
             row.pop("payload_sha256")
+        lines = expected.pop("lines")
+        self.assertEqual({q for q in lines}, {q["quarter_start"] for q in detail["timeline"] if q["obligation"] is not None or q["held_lines"]})
+        for quarter, sets in lines.items():
+            for show, stored in sets.items():
+                page = self.get(f"{ORG}/chains/{LAW}/lines", quarter=quarter, show=show, limit=25)
+                for row in page["lines"]:
+                    row.pop("retrieved_at")
+                    row.pop("payload_sha256")
+                    for key in ("public_url", "text_url"):
+                        self.assertTrue(row[key] is None or row[key].startswith("https://example.invalid/"))
+                self.assertEqual(stored, page)
         self.assertEqual(expected, {k: detail[k] for k in ("law", "timeline", "citations", "funding", "appropriations")})
         for collection in [[expected["law"]], expected["citations"], expected["funding"], expected["appropriations"]]:
             for row in collection:

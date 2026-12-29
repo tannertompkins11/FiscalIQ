@@ -52,6 +52,20 @@ class FundingLine(Projected):
     fiscal_period: Annotated[int, Field(ge=1, le=12)]
     obligation: Money
     fund_code: FundCode | None = None
+    # How many source rows were added into this line, and the sum of the negative ones. Unknown in older captures.
+    source_rows: Annotated[int, Field(ge=1)] | None = None
+    source_reductions: Annotated[Money, Field(le=0)] | None = None
+
+    @model_validator(mode="after")
+    def check_reductions(self):
+        if (self.source_rows is None) != (self.source_reductions is None):
+            raise ValueError("Source row count and reductions must be supplied together")
+        if self.source_reductions is not None:
+            if self.source_reductions > self.obligation:
+                raise ValueError("Implied increases cannot be negative")
+            if self.source_rows == 1 and self.source_reductions != min(self.obligation, 0):
+                raise ValueError("A single source row cannot contain both increases and reductions")
+        return self
 
 
 class CodeTotal(Projected):
@@ -248,6 +262,20 @@ class Bill(Projected):
     committees: list[BillCommittee]
 
 
+class BillRelation(Projected):
+    related_bill_id: Text
+    relationship: Text
+    identified_by: Text
+    listed_law_id: LawId | None
+
+
+class BillRelations(Projected):
+    """Other bills the source relates to one bill. `stated_count` can exceed what the source lists."""
+    bill_id: Text
+    stated_count: Annotated[int, Field(ge=0)]
+    relations: list[BillRelation]
+
+
 # type: (source, model, table, key column, order within a batch)
 TYPES = {
     "award_action": ("USAspending", AwardAction, "award_action", "transaction_id", 0),
@@ -266,6 +294,7 @@ TYPES = {
     "fec_report": ("FEC", FecReport, "fec_report", "report_id", 1),
     "fec_disbursement": ("FEC", FecDisbursement, "fec_disbursement", "sub_id", 1),
     "bill": ("Congress", Bill, "legislation", "bill_id", 0),
+    "bill_relations": ("Congress", BillRelations, "bill_relation_list", "bill_id", 0),
 }
 # Where the source publishes one profile per period, the later period wins whatever order it arrives in.
 SOURCE_ORDER = {"fec_committee": "cycle"}
@@ -278,13 +307,14 @@ CHILDREN = {
     "law_text": {"provisions": ("law_provision", lambda v: v.model_dump())},
     "lda_filing": {"issues": ("lda_issue", lambda v: dict(topic=v)),
                    "citations": ("lda_bill_citation", lambda v: v.model_dump())},
+    "bill_relations": {"relations": ("bill_relation", lambda v: v.model_dump())},
     "bill": {"committees": ("legislation_committee", lambda v: v.model_dump())},
 }
 
 
 # Fields added after captures existed. Leaving them out when empty keeps the hash of every older capture,
 # so loading one again is still recognized as unchanged.
-ADDED = {"fund_code": None, "fund_codes": []}
+ADDED = {"fund_code": None, "fund_codes": [], "source_rows": None, "source_reductions": None}
 
 
 def revision(record):

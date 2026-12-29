@@ -3,7 +3,7 @@
 Usage: FISCALIQ_TEST_ADMIN_URL=... python benchmark.py [contract actions]
 Creates and drops its own database. Rows are written in bulk, so this measures reading and review, not loading.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import os
 import sys
 import time
@@ -120,9 +120,14 @@ def main():
             timed(label, ask(call, org_id="bulk-1", fiscal_year=2024))
         timed("cited bills to awards", ask(api.chains, org_id="meridian-vale", fiscal_year=2024))
         timed("  one law in detail", ask(api.chain, org_id="meridian-vale", law_id="118-9901", limit=100))
+        quarter = dict(org_id="bulk-1", law_id="118-9901", quarter=date(2024, 4, 1), limit=50, offset=0, version=None)
+        for show in ("counted", "held"):
+            page = timed(f"  lines behind one quarter, {show}", ask(api.chain_lines, **quarter, show=show))
+            print(f"    {page['total']['lines']} lines")
         with db.connect(dsn) as conn:
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
-                  len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))))
+                  len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))),
+                  len(timed("  reconcile quarters", lambda: reconcile.quarter_differences(conn))))
     finally:
         with psycopg.connect(admin, autocommit=True) as conn:
             conn.execute(f"DROP DATABASE {name} WITH (FORCE)")

@@ -125,8 +125,8 @@ def funding(conn):
     return totals
 
 
-def law_funding(conn):
-    """Obligations in cents by organization, fiscal year, law, code and account, rebuilt from source tables."""
+def _law_rows(conn):
+    """Funding lines tied to one law, rebuilt from source tables."""
     contested, synthetic = _contested(conn), db.dataset_kind(conn) == "synthetic"
     codes = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code")}
     enacted = {r["law_id"]: r for r in conn.execute("SELECT * FROM enacted_law")}
@@ -145,7 +145,6 @@ def law_funding(conn):
         _add(stated, (r["award_id"], r["fund_code"]), r)
     for r in conn.execute("SELECT * FROM award_funding_line WHERE fund_code IS NOT NULL"):
         _add(itemized, (r["award_id"], r["fund_code"]), r)
-    totals = {}
     for org, end, r in _funding_rows(conn):
         code, account = r["fund_code"], r["federal_account"]
         laws = named.get(code, [])
@@ -158,8 +157,33 @@ def law_funding(conn):
                 and review["source_event"] == max(accepted[k] for k in (codes[code], law["evidence"], listings[code]))
                 and stated.get(award) == itemized[award] and end >= law["enacted_on"]
                 and r["fiscal_year"] >= min(opens[code, account])):
-            _add(totals, (org, r["fiscal_year"], laws[0], code, account), r)
+            yield org, end, laws[0], r
+
+
+def law_funding(conn):
+    """Obligations in cents by organization, fiscal year, law, code and account."""
+    totals = {}
+    for org, _, law, r in _law_rows(conn):
+        _add(totals, (org, r["fiscal_year"], law, r["fund_code"], r["federal_account"]), r)
     return totals
+
+
+def law_quarters(conn):
+    """Line count and obligations in cents by organization, law and calendar quarter."""
+    totals = {}
+    for org, end, law, r in _law_rows(conn):
+        row = totals.setdefault((org, law, date(end.year, (end.month - 1) // 3 * 3 + 1, 1)), [0, 0])
+        row[0] += 1
+        row[1] += int(r["obligation"] * 100)
+    return {k: tuple(v) for k, v in totals.items()}
+
+
+def quarter_differences(conn):
+    """Quarters where the lines offered as evidence are not the lines this calculation would count."""
+    sql = {(r["org_id"], r["law_id"], r["quarter_start"]): (r["lines"], int(r["n"] * 100)) for r in conn.execute(
+        """SELECT org_id, law_id, quarter_start, count(*) AS lines, sum(obligation) AS n FROM law_line_standing
+           WHERE standing='linked' GROUP BY 1, 2, 3""")}
+    return _unequal(sql, law_quarters(conn))
 
 
 def appropriations(conn):
@@ -225,8 +249,8 @@ def _reports(conn, contested):
     return latest[~latest.evidence.isin(contested)]
 
 
-def citations(conn):
-    """Reports citing each enacted law, by organization: before, in and after the quarter of enactment, and those partly assumed."""
+def _citations(conn):
+    """Each usable report that cites an enacted law: organization, law, whole quarters from enactment, and the citation."""
     contested = _contested(conn)
     maps = [m for m in _approvals(conn) if m["scheme"] == "lda_client"]
     enacted = {}
@@ -236,7 +260,6 @@ def citations(conn):
     cited = {}
     for r in conn.execute("SELECT * FROM lda_bill_citation"):
         cited.setdefault(r["filing_uuid"], []).append(r)
-    totals = {}
     for report in _reports(conn, contested).itertuples():
         day = report.quarter_end
         for m in maps:
@@ -246,17 +269,75 @@ def citations(conn):
                 for law in enacted.get(c["bill_id"], ()):
                     on = law["enacted_on"]
                     apart = (day.year * 4 + (day.month - 1) // 3) - (on.year * 4 + (on.month - 1) // 3)  # Whole quarters.
-                    row = totals.setdefault((m["org_id"], law["law_id"]), [0, 0, 0, 0])
-                    row[0 if apart < 0 else 1 if apart == 0 else 2] += 1
-                    row[3] += not c["congress_stated"]
+                    yield m["org_id"], law["law_id"], apart, c, day
+
+
+def citations(conn):
+    """Reports citing each enacted law, by organization: before, in and after the quarter of enactment, and those partly assumed."""
+    totals = {}
+    for org, law, apart, c, _ in _citations(conn):
+        row = totals.setdefault((org, law), [0, 0, 0, 0])
+        row[0 if apart < 0 else 1 if apart == 0 else 2] += 1
+        row[3] += not c["congress_stated"]
     return {k: tuple(v) for k, v in totals.items()}
+
+
+def citations_by_basis(conn):
+    """The same counts split by whether the report stated the Congress, and how many assumptions are doubtful."""
+    contested, numbers = _contested(conn), {}
+    for r in conn.execute("SELECT bill_id, introduced, evidence FROM legislation"):
+        if r["evidence"] not in contested:
+            congress, number = r["bill_id"].split("-", 1)
+            numbers.setdefault(number, {})[congress] = r["introduced"]
+    totals = {}
+    for org, law, apart, c, day in _citations(conn):
+        row = totals.setdefault((org, law, c["congress_stated"]), [0, 0, 0, 0])
+        row[0 if apart < 0 else 1 if apart == 0 else 2] += 1
+        congress, number = c["bill_id"].split("-", 1)
+        row[3] += not c["congress_stated"] and any(
+            introduced > day if other == congress else introduced <= day for other, introduced in numbers.get(number, {}).items())
+    return {k: tuple(v) for k, v in totals.items()}
+
+
+def related(conn):
+    """Laws reached only through a related bill: organization, cited bill, related bill, law, and whether the law holds its text."""
+    contested = _contested(conn)
+    clients = {(m["org_id"], m["identifier"], m["first"], m["stop"]) for m in _approvals(conn) if m["scheme"] == "lda_client"}
+    cited = {}
+    for r in conn.execute("SELECT * FROM lda_bill_citation"):
+        cited.setdefault(r["filing_uuid"], set()).add(r["bill_id"])
+    made = {}
+    for r in conn.execute("SELECT * FROM enacted_law"):
+        if r["evidence"] not in contested:
+            made.setdefault(r["bill_id"], []).append(r["law_id"])
+    lists = {r["bill_id"] for r in conn.execute("SELECT * FROM bill_relation_list") if r["evidence"] not in contested}
+    listed = {}
+    for r in conn.execute("SELECT * FROM bill_relation"):
+        listed.setdefault(r["bill_id"], []).append(r)
+    found = {}
+    for report in _reports(conn, contested).itertuples():
+        for org, client, first, stop in clients:
+            if client == report.client_id and first <= report.quarter_end < stop:
+                for bill in cited.get(report.filing_uuid, set()) & lists - made.keys():
+                    for r in listed.get(bill, ()):
+                        for law in made.get(r["related_bill_id"], ()):
+                            key = org, bill, r["related_bill_id"], law
+                            found[key] = found.get(key, False) or (r["relationship"], r["identified_by"]) == ("Contained in public law", "CRS")
+    return found
+
+
+def related_differences(conn):
+    sql = {(r["org_id"], r["bill_id"], r["related_bill_id"], r["law_id"]): r["text_in_law"] for r in conn.execute("SELECT * FROM related_law")}
+    return _unequal(sql, related(conn))
 
 
 def citation_differences(conn):
     """Organization and law pairs where the SQL view counts different reports."""
     sql = {(r["org_id"], r["law_id"]): (r["filings_before"], r["filings_same_quarter"], r["filings_after"], r["inferred_filings"])
            for r in conn.execute("SELECT * FROM organization_cited_law")}
-    return _unequal(sql, citations(conn))
+    basis = {(r["org_id"], r["law_id"], r["congress_stated"]): (r["filings_before"], r["filings_same_quarter"], r["filings_after"], r["ambiguous_filings"])
+             for r in conn.execute("SELECT * FROM organization_cited_law_basis")}
+    return _unequal(sql, citations(conn)) + _unequal(basis, citations_by_basis(conn))
 
 
 def panel(conn):
@@ -308,7 +389,7 @@ def export(conn, directory):
     if directory.is_relative_to(db.SQL.parent):
         raise ValueError("Export outside the repository")
     if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn) \
-            or approval_differences(conn) or citation_differences(conn):
+            or approval_differences(conn) or citation_differences(conn) or quarter_differences(conn) or related_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")

@@ -24,6 +24,9 @@ def connect(dsn=None, read_only=False):
     """One transaction per block: commit on success, roll back on any exception."""
     with psycopg.connect(dsn or url(), row_factory=dict_row) as conn:
         conn.read_only = read_only
+        if read_only:
+            # Several statements that describe one total must all see the same data, even while a load commits.
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         # The planner overestimates the reporting views, so it would spend longer compiling them than running them.
         conn.execute("SET LOCAL jit = off")
         yield conn
