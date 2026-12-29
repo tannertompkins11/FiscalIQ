@@ -7,9 +7,11 @@ from unittest import TestCase
 
 from fastapi.testclient import TestClient
 import psycopg
+from pydantic import ValidationError
 
 from fiscaliq import congress, db, entities, ingest, lda, reconcile, spending, synthetic
 from fiscaliq.api import app
+from fiscaliq.records import FundingLine
 from fiscaliq.transport import SourceError
 from .test_api import ApiCase
 from .test_database import URL
@@ -69,7 +71,11 @@ class LineCase(ApiCase):
         total = sum(Decimal(r["obligation"]) for r in lines)
         self.assertEqual([r["position"] for r in lines], list(range(1, len(lines) + 1)))
         self.assertEqual({total}, {Decimal(point["obligation"]), Decimal(last["total"]["obligation"]), Decimal(lines[-1]["running"])})
-        self.assertEqual(Decimal(last["total"]["increases"]) + Decimal(last["total"]["decreases"]), total)
+        if any(r["source_reductions"] is None for r in lines):
+            self.assertIsNone(last["total"]["increases"])
+            self.assertIsNone(last["total"]["decreases"])
+        else:
+            self.assertEqual(Decimal(last["total"]["increases"]) + Decimal(last["total"]["decreases"]), total)
         with db.connect(self.dsn) as conn:
             self.assertEqual(reconcile.quarter_differences(conn), [])
             self.assertEqual(reconcile.law_quarters(conn)[where.get("org", ORG), where.get("law", LAW), date.fromisoformat(quarter)], (len(lines), total * 100))
@@ -87,7 +93,8 @@ class QuarterLineTests(LineCase):
         self.assertGreater(checked, 5)
 
     def test_signed_lines_across_pages(self):
-        amounts = [random.Random(7).randint(-10**13, 10**13) / 100 for _ in range(23)] + ["-0.01", "0.02", "9999999999999.99", "-9999999999999.99"]
+        rng = random.Random(7)
+        amounts = [rng.randint(-10**13, 10**13) / 100 for _ in range(23)] + ["-0.01", "0.02", "9999999999999.99", "-9999999999999.99"]
         self.refund(AWARD, money_lines(*map(str, amounts)))
         found = [self.proven(limit) for limit in (1, 4, 27, 200)]
         self.assertTrue(all(f == found[0] for f in found))
@@ -109,8 +116,33 @@ class QuarterLineTests(LineCase):
         with db.connect(self.dsn) as conn:
             conn.execute("UPDATE award_funding_line SET source_rows=NULL, source_reductions=NULL")
         total = self.get("/lines", quarter=QUARTER)["total"]
-        self.assertEqual((total["source_rows"], total["decreases"]), (None, "0.00"))
+        self.assertIsNone(total["source_rows"])
         self.proven()
+
+    def test_mixed_captures_preserve_net_without_a_gross_split(self):
+        self.refund(AWARD, money_lines("10.00", "-3.00", activity="0001") + money_lines("-7.00", activity="0002"))
+        with db.connect(self.dsn) as conn:
+            conn.execute("""UPDATE award_funding_line SET source_rows=NULL, source_reductions=NULL
+                            WHERE award_id=%s AND program_activity_code='0001'""", (AWARD,))
+        lines = self.proven(1)
+        self.assertEqual([r["source_reductions"] for r in lines], [None, "-7.00"])
+        self.assertEqual(lines[-1]["running"], "0.00")
+        part = self.get("/lines", quarter=QUARTER, limit=1, offset=1)
+        for key in ("total", "counted"):
+            total = part[key]
+            self.assertEqual((total["source_rows"], total["increases"], total["decreases"]), (None, None, None))
+
+    def test_invalid_source_splits_fail_in_model_and_database(self):
+        for net, count, reductions in [(-5, 2, -4), (5, 2, 1), (5, 1, -1), (0, 1, -1), (-5, 1, -6),
+                                       (5, None, 0), (5, 1, None), (5, 0, 0)]:
+            with self.subTest(net=net, count=count, reductions=reductions):
+                with self.assertRaises(ValidationError):
+                    FundingLine(federal_account="999-0002", account_title="Simulated", program_activity_code=None,
+                                program_activity_name=None, fiscal_year=2024, fiscal_period=9, obligation=net,
+                                source_rows=count, source_reductions=reductions)
+                with db.connect(self.dsn) as conn, self.assertRaises(psycopg.errors.CheckViolation), conn.transaction():
+                    conn.execute("""UPDATE award_funding_line SET obligation=%s, source_rows=%s, source_reductions=%s
+                                    WHERE award_id=%s""", (net, count, reductions, AWARD))
 
     def test_accounts_shared_by_awards_and_awards_with_several_accounts(self):
         # A second award of the same organization uses the same account, and one award uses two.

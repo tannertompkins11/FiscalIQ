@@ -204,8 +204,8 @@
           "awards": 0,
           "source_rows": 0,
           "obligation": null,
-          "increases": "0.00",
-          "decreases": "0.00"
+          "increases": null,
+          "decreases": null
         },
         "held": [
           {

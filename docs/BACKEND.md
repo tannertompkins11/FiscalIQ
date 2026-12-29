@@ -116,7 +116,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Reads use one snapshot.** Read-only connections run at REPEATABLE READ. Before, a load committing between two statements of one request, or of `reconcile`, could make a detail disagree with its total.
 
-**An assumed Congress can be filtered out, and doubtful ones are marked.** `citations=stated` keeps only reports that name the Congress beside the bill number. The default keeps all and counts the assumed ones. An assumption is marked doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Doubtful citations are still counted. Only loaded bills can be compared.
+**An assumed Congress can be filtered out, and doubtful ones are marked.** `citations=stated` keeps only reports that name the Congress beside the bill number. The API defaults to all for compatibility. The interactive panel starts with stated citations only. Select all to include inferred reports. An assumption is marked doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Doubtful assumed citations count only in the inclusive view. Only loaded bills can be compared.
 
 **A related bill never stands in for a cited one.** Congress.gov lists related bills and who identified each relationship. Laws made from a related bill appear in their own table, outside every count and without money. Only the Congressional Research Service label "Contained in public law" is described as the law containing the bill's text. The list comes from the cited bill's own page, because the label is worded differently from the other side.
 
@@ -260,3 +260,9 @@ The chain detail endpoint includes a timeline of active calendar quarters. The o
 After migration 0016, measured on 29 December on the same data: `/api/meta` 1.06 s, one law in detail 0.40 s (0.18 before, now with left-out lines), and the lines behind one quarter 0.23 s. Every page request reads the whole quarter, to seal the version and carry the running total.
 
 `python chain_demo.py` rebuilds the offline example from a freshly seeded fictional database.
+
+### December 29 audit
+
+Migration 0017 rejects splits that imply a negative increase or two signs in a single source row. An invalid historical row will block migration until corrected from evidence. For empty or partially documented sets, gross increases and reductions are null. A known net stays available, including zero. Award URLs identify the overview only. Exact funding response pages are still missing.
+
+The browser checks each line position and running balance in integer cents. Previous and next page navigation retain opening balances. The version token and the quarter amount must agree. A discrepancy stops the display. The preview uses the same code against bundled fictional data.

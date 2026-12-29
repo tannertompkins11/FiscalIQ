@@ -56,6 +56,17 @@ class FundingLine(Projected):
     source_rows: Annotated[int, Field(ge=1)] | None = None
     source_reductions: Annotated[Money, Field(le=0)] | None = None
 
+    @model_validator(mode="after")
+    def check_reductions(self):
+        if (self.source_rows is None) != (self.source_reductions is None):
+            raise ValueError("Source row count and reductions must be supplied together")
+        if self.source_reductions is not None:
+            if self.source_reductions > self.obligation:
+                raise ValueError("Implied increases cannot be negative")
+            if self.source_rows == 1 and self.source_reductions != min(self.obligation, 0):
+                raise ValueError("A single source row cannot contain both increases and reductions")
+        return self
+
 
 class CodeTotal(Projected):
     fund_code: FundCode

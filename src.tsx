@@ -62,6 +62,7 @@ function App(){
         <div className="pair"><small>Topic</small><b>{selected.topic}</b></div>
         <button className="cta" onClick={()=>E(true)}>Explore connections →</button>
       </article></section></>:<>
+        <WorkedExample/>
         <article><label>Organization<select value={selected.org} onChange={e=>F(e.target.value)}>{current.map(r=><option key={r.org}>{r.org}</option>)}</select></label>
         <h2>{selected.org} · {year}</h2>
         <p>Simulated records · {selected.id} · Source file demo.json</p>
@@ -82,7 +83,7 @@ function App(){
         <p>Bill and program · Low confidence based on sector overlap only. No funding provision has been verified.</p>
         <p>Organization and PAC · Affiliation is stipulated in this fixture. The PAC is the contributor. No corporate treasury donation is shown.</p>
         <button className="cta" onClick={()=>E(false)}>← Return to overview</button></article>
-        <WorkedExample/>
+
       </>}
       <footer>Separate financial measures. Overlap does not establish causation. Obligations are commitments, not payments.
       <p>Planned data sources · {sources.map(([title,url])=><a key={url} href={url}>{title}</a>)}</p></footer>
@@ -92,7 +93,7 @@ function App(){
 // answers, only API data is shown; later failures appear as errors and never fall back to the fixture.
 const root=createRoot(document.getElementById("root")!)
 async function start(){
-  if(location.protocol.startsWith("http"))try{
+  if(!document.querySelector('meta[name="fiscaliq-offline"]')&&location.protocol.startsWith("http"))try{
     const r=await fetch("/api/meta")
     if(r.ok&&r.headers.get("content-type")?.includes("json"))return root.render(<Live meta={await r.json() as Meta}/>)
     if(r.status>=500)return root.render(<main><p role="alert" className="problem">The FiscalIQ API is unavailable. No data is shown.</p></main>)

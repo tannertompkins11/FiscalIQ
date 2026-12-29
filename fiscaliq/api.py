@@ -261,10 +261,12 @@ def _summary(lines):
     """Signed totals of a set of funding lines, in exact cents. No lines means no amount, not zero."""
     zero, counts = Decimal("0.00"), [line["source_rows"] for line in lines]
     total = sum((line["obligation"] for line in lines), zero)
-    # Reductions inside a net line count too, where the capture recorded them.
-    down = sum((min(line["obligation"], zero) if line["source_reductions"] is None else line["source_reductions"] for line in lines), zero)
+    # One unknown split makes both gross amounts unknown, even when the net is zero.
+    reductions = [line["source_reductions"] for line in lines]
+    down = sum(reductions, zero) if reductions and None not in reductions else None
     return dict(lines=len(lines), awards=len({line["award_id"] for line in lines}), source_rows=None if None in counts else sum(counts),
-                obligation=str(total) if lines else None, increases=str(total - down), decreases=str(down))
+                obligation=str(total) if lines else None, increases=str(total - down) if down is not None else None,
+                decreases=str(down) if down is not None else None)
 
 
 @app.get("/api/organizations/{org_id}/chains/{law_id}/lines")
