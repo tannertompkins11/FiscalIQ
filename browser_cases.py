@@ -84,6 +84,7 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     lines.get_by_role("button", name=re.compile("Save line 1 to a new case")).press("Enter")
     lines.get_by_text("In case").wait_for()
     chains.get_by_role("button", name=re.compile("Save report sim-2024-q4-1")).press("Enter")
+    chains.locator("tr", has_text="sim-2024-q4-1").get_by_text("In case").wait_for()  # A case lists items in the order their replies arrive.
     page.locator(".records", has_text="SOURCE RECORDS").get_by_role("button", name=re.compile("Save CONT_TX")).first.press("Enter")
     page.get_by_role("button", name="Investigations").click()
     saved().locator("tbody tr").nth(2).wait_for()
