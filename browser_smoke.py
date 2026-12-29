@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
@@ -17,9 +18,17 @@ with sync_playwright() as p:
     page.locator(".example > details > summary").press("Enter")
     page.locator(".quarter-data summary").press("Enter")
     table = page.get_by_role("table", name="Calendar quarter evidence")
-    assert table.locator("tbody tr").count() == 7
+    assert table.locator("tbody tr").count() == 8
     assert "$315,000,000.00" in table.inner_text() and "No reviewed link" in table.inner_text()
     assert page.locator(".example .timeline .bar").count() == 5
+    # The stored lines behind one quarter work offline and from the keyboard.
+    page.locator(".example").get_by_role("button", name="$315,000,000.00, 2024 Q1, show lines").press("Enter")
+    page.get_by_text("The running total matches the quarter.").wait_for()
+    assert "CONT_AWD_SIM_1_2024" in page.get_by_role("table", name="2024 Q1 funding lines").inner_text()
+    page.locator(".example").get_by_role("button", name="1 line, 2023 Q1, show lines").press("Enter")
+    page.get_by_role("table", name="2023 Q1 funding lines").get_by_text("Reported before the law or account began").wait_for()
+    if len(sys.argv) > 1:
+        page.locator(".example").screenshot(path=f"{sys.argv[1]}/offline.png")
     page.set_viewport_size({"width":375,"height":812})
     for i in range(2):
         assert page.evaluate("document.body.scrollWidth<=innerWidth")

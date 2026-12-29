@@ -48,10 +48,27 @@ with sync_playwright() as p:
     assert "Congress assumed from the filing year" in chains.inner_text()
     chains.locator(".quarter-data summary").press("Enter")
     table = chains.get_by_role("table", name="Calendar quarter evidence")
-    assert table.locator("tbody tr").count() == 7 and "No reviewed link" in table.inner_text()
+    assert table.locator("tbody tr").count() == 8 and "No reviewed link" in table.inner_text()
     assert chains.locator('span[title*="/synthetic/law/118-9901"]').count() >= 5
+    chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")
+    chains.get_by_text("The running total matches the quarter.").wait_for()
+    # Related bills are listed apart, and the stated-only basis removes every assumed link.
+    related = chains.get_by_role("table", name="Related bills that became law")
+    assert "The law contains this bill" in related.inner_text() and "$" not in related.inner_text()
     if SHOTS:
         chains.screenshot(path=f"{SHOTS}/chains.png")
+    chains.get_by_label("Bill citations").select_option("stated")
+    chains.get_by_text("No enacted law is cited on this basis.").wait_for()
+    assert chains.locator(".timeline").count() == 0
+    # Paging: a changed set of lines is refused, and the reader is told.
+    chains.get_by_label("Bill citations").select_option("all")
+    page.route("**/lines?*", lambda route: route.fulfill(status=409, body="{}"))
+    chains.locator(".quarter-data summary").press("Enter")  # The chosen law stays open when the basis changes back.
+    chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")
+    chains.get_by_text("These lines changed while you were reading.").wait_for()
+    page.unroute("**/lines?*")
+    chains.get_by_role("button", name="Start again").press("Enter")
+    chains.get_by_text("The running total matches the quarter.").wait_for()
     page.locator(".cta").click()
     page.locator(".node").first.wait_for()
     count = page.locator(".node").count()

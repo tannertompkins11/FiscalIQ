@@ -44,6 +44,8 @@ def main(argv=None):
     p.add_argument("committee_id"), p.add_argument("cycle", type=int), p.add_argument("directory")
     p = sub.add_parser("capture-congress", help="bills such as 118-hr-1, or those cited by approved clients")
     p.add_argument("directory"), p.add_argument("bills", nargs="*")
+    p = sub.add_parser("capture-related", help="bills Congress.gov relates to given bills, or to cited bills that did not become law")
+    p.add_argument("directory"), p.add_argument("bills", nargs="*")
     p = sub.add_parser("capture-awards", help="every contract action for one approved UEI, at most 92 days at a time")
     p.add_argument("uei"), p.add_argument("start", type=date.fromisoformat), p.add_argument("end", type=date.fromisoformat), p.add_argument("directory")
     p = sub.add_parser("capture-funding", help="federal accounts behind given awards, or behind approved awards without any")
@@ -127,6 +129,16 @@ def main(argv=None):
         if not bills:
             raise SystemExit("No cited bills are waiting")
         _write(congress.capture(bills, HttpTransport()), args.directory, f"congress-{date.today()}-{len(bills)}")
+    elif args.command == "capture-related":
+        bills = args.bills
+        if not bills:
+            with db.connect(read_only=True) as conn:
+                bills = [r["bill_id"] for r in conn.execute("""SELECT DISTINCT bill_id FROM organization_bill WHERE outcome <> 'enacted'
+                    AND bill_id NOT IN (SELECT bill_id FROM bill_relation_list) ORDER BY 1 LIMIT 100""")]
+        if not bills:
+            raise SystemExit("No cited bills are waiting")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        _write(congress.capture_related(bills, HttpTransport()), args.directory, f"related-{stamp}-{len(bills)}")
     elif args.command == "capture-awards":
         with db.connect(read_only=True) as conn:
             approved = conn.execute("""SELECT 1 FROM approved_mapping WHERE scheme='uei' AND identifier=%s
@@ -154,7 +166,9 @@ def main(argv=None):
                     if args.command == "capture-fund-codes" else
                     """SELECT DISTINCT law_id AS id FROM (SELECT law_id FROM fund_code_law JOIN funding_line USING (fund_code)
                          UNION SELECT substring(law_number FROM '^Public Law ([0-9]+-[0-9]+)$') FROM legislation
-                           JOIN organization_bill USING (bill_id)) l
+                           JOIN organization_bill USING (bill_id)
+                         UNION SELECT listed_law_id FROM bill_relation JOIN organization_bill USING (bill_id)
+                           WHERE outcome <> 'enacted' AND listed_law_id IS NOT NULL) l
                        WHERE law_id NOT IN (SELECT law_id FROM enacted_law) ORDER BY 1 LIMIT 50""")]
         if not wanted:
             raise SystemExit("Nothing on approved awards or cited bills is waiting")
@@ -190,6 +204,7 @@ def main(argv=None):
                 diff = reconcile.differences(conn)
                 accounts = reconcile.funding_differences(conn) + reconcile.law_differences(conn) + reconcile.appropriation_differences(conn)
                 accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
+                accounts += reconcile.quarter_differences(conn) + reconcile.related_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
                     return 0

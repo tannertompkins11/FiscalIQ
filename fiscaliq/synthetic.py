@@ -306,7 +306,16 @@ def _congress(url):
     path = urlsplit(url).path
     cong, kind, number = re.search(r"/bill/(\d+)/(\w+)/(\d+)", path).groups()
     k = int(number) % 10 if kind == "hr" else 0
-    if path.endswith("/committees"):
+    if path.endswith("/relatedbills"):
+        # The source's count is one higher than its list, as it often is in reality. One bill's text is in the law.
+        labels = [("Related bill", "CRS")] + [("Contained in public law", "CRS")] * (k == 1)
+        rows = [dict(congress=int(cong), type="S", number=99001, title="Simulated Appropriations Act",
+                     latestAction=dict(actionDate="2023-05-20", text=f"Became Public Law No: {cong}-9901."),
+                     relationshipDetails=[dict(type=t, identifiedBy=who) for t, who in labels]),
+                dict(congress=int(cong), type="HR", number=90011 + k, title="Simulated Companion Act", latestAction=None,
+                     relationshipDetails=[dict(type="Identical bill", identifiedBy="CRS")])]
+        body = dict(relatedBills=rows, pagination=dict(count=len(rows) + 1))
+    elif path.endswith("/committees"):
         picks = [COMMITTEES[k % 3], COMMITTEES[1]] if kind == "hr" else [COMMITTEES[1]]
         body = dict(committees=[dict(systemCode=c, name=name, chamber=chamber) for c, name, chamber in dict.fromkeys(picks)])
     else:
@@ -354,6 +363,7 @@ def captures():
             yield _mark(fec.capture(pac(n), cycle, _fec))
     ids = [f"{c}-hr-{90001 + k}" for c in (118, 119) for k in range(4)] + ["118-s-99001", "119-s-99001"]
     yield _mark(congress.capture(ids, _congress))
+    yield _mark(congress.capture_related([b for b in ids if "-hr-" in b], _congress))
     yield _mark(laws.capture_codes(["XA", "XC"], _laws))
     yield _mark(laws.capture_laws(["118-9901", "119-9901"], _laws))
     yield _mark(appropriations.capture_text(["118-9901", "119-9901"], _text))

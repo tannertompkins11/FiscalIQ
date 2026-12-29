@@ -35,6 +35,7 @@ python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence 
 python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of laws named by those codes or by cited bills
+python -m fiscaliq capture-related ../private_evidence                             # bills related to cited bills that did not become law
 python -m fiscaliq law-queue
 python -m fiscaliq approve-law CODE LAW ACCOUNT --source-event EVENT --locator "Section and page" --reviewer "Full Name" --evidence-url URL --rationale "Evidence for this association"
 python -m fiscaliq capture-treasury-accounts ../private_evidence                   # Treasury accounts behind approved awards
@@ -109,6 +110,16 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **A cited bill meets award money only through the enacted law.** `/api/organizations/{id}/chains` joins three things already held to their own rules: a usable lobbying report that cites a bill, Congress.gov's record of that bill becoming law, and award obligations with a reviewed fund-code link to the same law. Reports and money are counted apart and then matched by law, so neither multiplies the other. Every cited bill is counted by outcome, including those that lead nowhere. Reports cover a quarter, so one from the quarter of enactment is placed neither before nor after it. Annual appropriations appear beside the chain and are never attributed to an award.
 
+**Every quarterly law total opens into the lines behind it.** `/api/organizations/{id}/chains/{law}/lines?quarter=2024-04-01` pages through the award funding lines, each with its award, account, reviewed law text, source and running total. The last running total equals the quarter. The response carries a `version`. Send it with the next page, and if any line changed in between, the answer is 409 instead of pages that do not add up. `show=held` lists the lines left out, with one reason each: withdrawn award, unreconciled award, contested source, unreviewed link and so on. A code that names several laws puts its line under each, so never add held amounts across laws.
+
+**A net line says what is inside it.** The connector adds source rows that agree on everything but the amount. Since migration 0016 it also stores how many rows went in and the sum of the negative ones, so a reversal is not hidden by netting. Older captures show null. Capture them again to fill it in.
+
+**Reads use one snapshot.** Read-only connections run at REPEATABLE READ. Before, a load committing between two statements of one request, or of `reconcile`, could make a detail disagree with its total.
+
+**An assumed Congress can be filtered out, and doubtful ones are marked.** `citations=stated` keeps only reports that name the Congress beside the bill number. The default keeps all and counts the assumed ones. An assumption is marked doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Doubtful citations are still counted. Only loaded bills can be compared.
+
+**A related bill never stands in for a cited one.** Congress.gov lists related bills and who identified each relationship. Laws made from a related bill appear in their own table, outside every count and without money. Only the Congressional Research Service label "Contained in public law" is described as the law containing the bill's text. The list comes from the cited bill's own page, because the label is worded differently from the other side.
+
 **A contested record can be settled, for that moment only.** One decision covers every competing content at one point in the source's order. A third content, or a later sighting, reopens or replaces it.
 
 **Two calculations must agree.** `reconcile` rebuilds the annual totals in pandas from source tables, without the SQL views. Export stops if they differ. Account funding, law links, appropriation links and law citations each have their own second calculation. The approvals behind all of them are now read from the review log rather than from `approved_mapping`, so a row added there by hand fails the check.
@@ -123,6 +134,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 | USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
 | Fund codes | Obligations per award, account and law, by fiscal period. Account totals under a code are cumulative since enactment, so they have no fiscal year and are never shown under one. |
 | Enacted amounts | The amount one paragraph provides to a whole account. Never added to, or divided by, obligations. |
+| Related bills | Congress.gov often states a higher count than it lists. Both numbers are stored, and `related_lists_short` counts the gaps. A missing relation proves nothing. |
 | Treasury accounts | Yearly resources are shown beside the enacted amount for comparison. They can include earlier balances and transfers. |
 | USAspending funding | Account obligations per award, summed by account, program activity and fiscal period. Lines must equal the account total stated on the award. Rows have no identifier and real rows can be identical, so they are added and never deduplicated. Outlays are discarded because they are running totals. |
 
@@ -213,6 +225,18 @@ Private captures, loaded into a disposable production-kind database. No mapping 
 | Outcomes | Of the 12 most-cited bills, 2 were enacted. Congress.gov gave one enactment date for each, on the same bill number as the citation. 11 citations reach those two laws. |
 | Law text and filed forms | Not retrieved. The network policy still blocks govinfo.gov, api.govinfo.gov, whitehouse.gov, treasury.gov and fec.gov. |
 
+## Live check, 29 December 2026
+
+Private captures, loaded into a disposable production-kind database. No mapping was approved, so every total and chain stayed empty.
+
+| Check | Result |
+|---|---|
+| Related bills | 5 bills loaded. Congress.gov states 427 related bills and lists 415; 4 of the 5 lists are short. Reloading changed nothing. |
+| Relationship labels | Eight combinations of label and source. "Contained in public law" appears on the page of the bill whose text was used. The law's page says "Public law contains the text" instead. |
+| Account funding | 14 mid-sized awards tried, 11 loaded. Two were refused because the recipient's organization status was unresolved, and one ran out of time. 10 of 11 match their stated total. |
+| Netted lines | 250 source rows became 128 lines. 37 lines combine several rows, and 14 of those had hidden a reduction. |
+| Very large awards | 6 of the 8 largest awards tried exceed the connector's page budget and cannot be captured. The other two had unresolved recipients. |
+
 ## Speed on a large fictional database
 
 `python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container. Both columns were measured on 28 December.
@@ -232,3 +256,7 @@ Three changes: the quality conditions compute each funding line's standing once 
 Migration 0015 requires authenticated decisions covering the entire old interval before an entry leaves the quarantine queue. A revoked replacement can reopen the gap. A rejection for a different organization cannot close the review.
 
 The chain detail endpoint includes a timeline of active calendar quarters. The obligation is a signed decimal string or null for no reviewed link. The citation display limit never caps quarterly counts. The funding table includes the reviewed law text URL.
+
+After migration 0016, measured on 29 December on the same data: `/api/meta` 1.06 s, one law in detail 0.40 s (0.18 before, now with left-out lines), and the lines behind one quarter 0.23 s. Every page request reads the whole quarter, to seal the version and carry the running total.
+
+`python chain_demo.py` rebuilds the offline example from a freshly seeded fictional database.

@@ -133,3 +133,14 @@ summary{cursor:pointer;color:#076863;font-size:14px}
 .example>details>summary{font-size:18px}
 .quarter-data{margin:12px 0;border-block:1px solid #dbe5ec}
 .quarter-data th[scope=row]{text-align:left;white-space:nowrap}
+.lines{margin:14px 0;padding:16px;background:white;border:1px solid #d9e2e7;border-radius:9px}
+.lines h4{margin:0 0 10px;font-size:15px}
+.lines .sum{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lines th:nth-last-child(-n+2){text-align:right}
+.lines .id{overflow-wrap:anywhere;min-width:150px}
+.lines .off{color:#7a2718}
+.switch{display:flex;gap:8px;margin:10px 0}
+.switch button{border:1px solid #cad6dd;border-radius:7px;padding:7px 14px;font-size:13px;background:white}
+.switch button[aria-pressed=true]{border-color:#087b70;background:#ecf7f4;color:#076962;font-weight:600}
+.switch button:disabled{color:#8596a2;cursor:default}
+.related{margin-top:22px}

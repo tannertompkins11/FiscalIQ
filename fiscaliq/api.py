@@ -1,6 +1,9 @@
 """Read-only HTTP API over approved data. Money is returned as exact decimal strings."""
 from contextlib import asynccontextmanager
+from datetime import date
 from decimal import Decimal
+from hashlib import sha256
+import json
 import os
 from typing import Annotated, Literal
 
@@ -39,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.5.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.6.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -174,60 +177,138 @@ CHAIN_NOTICE = ("Each step is a separate record. Together they show that the rec
                 "A bill can change completely before enactment, and a report does not say which section it concerned.")
 
 
+Citations = Literal["all", "stated"]
+# `stated` keeps only reports that name the Congress next to the bill number.
+CITED = """SELECT org_id, law_id, bill_id, title, enacted_on, sum(filings)::bigint AS filings, sum(filings_before)::bigint AS filings_before,
+      sum(filings_same_quarter)::bigint AS filings_same_quarter, sum(filings_after)::bigint AS filings_after,
+      coalesce(sum(filings) FILTER (WHERE NOT congress_stated), 0)::bigint AS inferred_filings, sum(ambiguous_filings)::bigint AS ambiguous_filings,
+      min(first_quarter_end) AS first_quarter_end, max(last_quarter_end) AS last_quarter_end
+    FROM organization_cited_law_basis WHERE org_id=%(org)s AND (congress_stated OR %(assumed)s) GROUP BY 1, 2, 3, 4, 5"""
+
+
 @app.get("/api/organizations/{org_id}/chains")
-def chains(conn: Conn, org_id: str, fiscal_year: Year):
+def chains(conn: Conn, org_id: str, fiscal_year: Year, citations: Citations = "all"):
     """Enacted laws whose bills an organization's lobbying reports cite, and money on its awards tied to the same laws.
 
     `bills` counts every cited bill by outcome, so the ones that lead nowhere stay visible. Laws without
-    any reviewed link to money are listed too. Citations cover all loaded years; money covers one fiscal year."""
+    any reviewed link to money are listed too. Citations cover all loaded years; money covers one fiscal year.
+    `related` holds laws made from a different bill that Congress.gov relates to a cited one. It is never
+    part of `laws`, and no money is shown for it."""
     if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
         raise HTTPException(404, "Unknown organization")
-    bills = rows(conn, "SELECT outcome, count(*) AS bills FROM organization_bill WHERE org_id=%s GROUP BY 1 ORDER BY 1", (org_id,))
-    found = rows(conn, """WITH tagged AS MATERIALIZED (SELECT law_id, sum(obligation) AS obligation, count(DISTINCT award_id) AS awards
+    params = dict(org=org_id, year=fiscal_year, assumed=citations == "all")
+    bills = rows(conn, """SELECT outcome, count(*) AS bills FROM organization_bill
+        WHERE org_id=%(org)s AND (filings > inferred_filings OR %(assumed)s) GROUP BY 1 ORDER BY 1""", params)
+    found = rows(conn, f"""WITH c AS MATERIALIZED ({CITED}),
+          tagged AS MATERIALIZED (SELECT law_id, sum(obligation) AS obligation, count(DISTINCT award_id) AS awards
             FROM law_funding_line WHERE org_id=%(org)s AND fiscal_year=%(year)s AND status='linked' GROUP BY 1),
           enacted AS MATERIALIZED (SELECT law_id, count(DISTINCT federal_account) AS accounts
             FROM organization_appropriation WHERE org_id=%(org)s AND fiscal_year=%(year)s GROUP BY 1)
         SELECT c.*, t.obligation AS tagged_obligation, coalesce(t.awards, 0) AS tagged_awards, coalesce(a.accounts, 0) AS appropriated_accounts
-        FROM organization_cited_law c LEFT JOIN tagged t USING (law_id) LEFT JOIN enacted a USING (law_id)
-        WHERE c.org_id=%(org)s ORDER BY t.obligation DESC NULLS LAST, a.accounts DESC NULLS LAST, c.enacted_on, c.law_id""",
-                 dict(org=org_id, year=fiscal_year))
-    return dict(fiscal_year=fiscal_year, notice=CHAIN_NOTICE, bills=bills, laws=found)
+        FROM c LEFT JOIN tagged t USING (law_id) LEFT JOIN enacted a USING (law_id)
+        ORDER BY t.obligation DESC NULLS LAST, a.accounts DESC NULLS LAST, c.enacted_on, c.law_id""", params)
+    related = rows(conn, """SELECT r.bill_id, r.bill_title, CASE WHEN %(assumed)s THEN r.filings ELSE r.filings - r.inferred_filings END AS filings,
+          CASE WHEN %(assumed)s THEN r.inferred_filings ELSE 0 END AS inferred_filings,
+          r.related_bill_id, r.law_id, r.law_title, r.enacted_on, r.text_in_law, r.relationships, p.public_url, p.retrieved_at, p.payload_sha256
+        FROM related_law r JOIN provenance p ON p.id=r.evidence WHERE r.org_id=%(org)s AND (r.filings > r.inferred_filings OR %(assumed)s)
+        ORDER BY r.text_in_law DESC, r.bill_id, r.law_id""", params)
+    return dict(fiscal_year=fiscal_year, citations=citations, notice=CHAIN_NOTICE, bills=bills, laws=found, related=related)
 
 
-def chain_timeline(quarters, funding):
+def chain_timeline(quarters, funding, held=()):
     """Use calendar quarters of reporting, preserving signed cents and missing observations."""
     reports = {q["quarter_start"]: q["filings"] for q in quarters}
+    left_out = {q["quarter_start"]: q["lines"] for q in held}
     cents = {}
     for line in funding:
         day = line["period_end"]
         start = day.replace(day=1, month=1 + 3 * ((day.month - 1) // 3))
         cents[start] = cents.get(start, 0) + int(Decimal(line["obligation"]) * 100)
     return [dict(quarter_start=q, filings=reports.get(q, 0),
-                 obligation=format(Decimal(cents[q]).scaleb(-2), ".2f") if q in cents else None)
-            for q in sorted(reports.keys() | cents.keys())]
+                 obligation=format(Decimal(cents[q]).scaleb(-2), ".2f") if q in cents else None, held_lines=left_out.get(q, 0))
+            for q in sorted(reports.keys() | cents.keys() | left_out.keys())]
 
 
 @app.get("/api/organizations/{org_id}/chains/{law_id}")
-def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100):
+def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100, citations: Citations = "all"):
     """The records behind one organization and law, across all loaded years: reports, enactment and tagged award money."""
-    law = rows(conn, """SELECT c.*, p.public_url, p.retrieved_at, p.payload_sha256 FROM organization_cited_law c
-        JOIN enacted_law e USING (law_id) JOIN provenance p ON p.id=e.evidence WHERE c.org_id=%s AND c.law_id=%s""", (org_id, law_id))
+    params = dict(org=org_id, law=law_id, assumed=citations == "all", limit=limit)
+    law = rows(conn, f"""SELECT c.*, p.public_url, p.retrieved_at, p.payload_sha256 FROM ({CITED}) c
+        JOIN enacted_law e USING (law_id) JOIN provenance p ON p.id=e.evidence WHERE c.law_id=%(law)s""", params)
     if not law:
         raise HTTPException(404, "No approved report cites this law")
     quarters = rows(conn, """SELECT date_trunc('quarter', quarter_end)::date AS quarter_start, count(*) AS filings FROM law_citation
-        WHERE org_id=%s AND law_id=%s GROUP BY 1 ORDER BY 1""", (org_id, law_id))
-    citations = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, c.timing, p.public_url, p.retrieved_at, p.payload_sha256
-        FROM law_citation c JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%s AND c.law_id=%s ORDER BY c.quarter_end, c.filing_id LIMIT %s""",
-                     (org_id, law_id, limit))
+        WHERE org_id=%(org)s AND law_id=%(law)s AND (congress_stated OR %(assumed)s) GROUP BY 1 ORDER BY 1""", params)
+    cited = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, c.timing,
+          (SELECT array_agg(coalesce(a.other_bill_id, a.reason) ORDER BY coalesce(a.other_bill_id, a.reason)) FROM ambiguous_citation a
+            WHERE a.filing_uuid=c.filing_id AND a.bill_id=c.bill_id) AS doubts, p.public_url, p.retrieved_at, p.payload_sha256
+        FROM law_citation c JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%(org)s AND c.law_id=%(law)s AND (c.congress_stated OR %(assumed)s)
+        ORDER BY c.quarter_end, c.filing_id LIMIT %(limit)s""", params)
     funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator, v.evidence_url AS text_url,
           count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation FROM law_funding_line f
         JOIN law_link_review v ON v.id=f.law_review_id
-        WHERE f.org_id=%s AND f.law_id=%s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 ORDER BY 1, 4, 6""", (org_id, law_id))
+        WHERE f.org_id=%(org)s AND f.law_id=%(law)s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 ORDER BY 1, 4, 6""", params)
+    held = conn.execute("""SELECT quarter_start, count(*) AS lines FROM law_line_standing
+        WHERE org_id=%(org)s AND law_id=%(law)s AND standing<>'linked' GROUP BY 1""", params).fetchall()
     enacted = rows(conn, """SELECT federal_account, account_title, treasury_account, heading, statute_page, amount, first_year, last_year,
           text_url, crosswalk_url, crosswalk_locator, array_agg(DISTINCT fiscal_year ORDER BY fiscal_year) AS award_years
-        FROM organization_appropriation WHERE org_id=%s AND law_id=%s GROUP BY provision_key, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ORDER BY 1, 3""",
-                   (org_id, law_id))
-    return dict(notice=CHAIN_NOTICE, law=law[0], timeline=chain_timeline(quarters, funding), quarters=quarters, citations=citations, funding=funding, appropriations=enacted)
+        FROM organization_appropriation WHERE org_id=%(org)s AND law_id=%(law)s GROUP BY provision_key, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ORDER BY 1, 3""", params)
+    return dict(notice=CHAIN_NOTICE, law=law[0], timeline=chain_timeline(quarters, funding, held), quarters=quarters, citations=cited,
+                funding=funding, appropriations=enacted)
+
+
+def _summary(lines):
+    """Signed totals of a set of funding lines, in exact cents. No lines means no amount, not zero."""
+    zero, counts = Decimal("0.00"), [line["source_rows"] for line in lines]
+    total = sum((line["obligation"] for line in lines), zero)
+    # Reductions inside a net line count too, where the capture recorded them.
+    down = sum((min(line["obligation"], zero) if line["source_reductions"] is None else line["source_reductions"] for line in lines), zero)
+    return dict(lines=len(lines), awards=len({line["award_id"] for line in lines}), source_rows=None if None in counts else sum(counts),
+                obligation=str(total) if lines else None, increases=str(total - down), decreases=str(down))
+
+
+@app.get("/api/organizations/{org_id}/chains/{law_id}/lines")
+def chain_lines(conn: Conn, org_id: str, law_id: str, quarter: date, show: Literal["counted", "held"] = "counted",
+                limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0, version: str | None = None):
+    """The award funding lines behind one quarterly total, and those left out of it with the reason.
+
+    `running` is the sum of every line up to and including that one, so the last line of the last page
+    equals `total.obligation`. Send back `version` when asking for another page: if the lines changed in
+    between, the answer is 409 rather than pages that do not add up. The source gives its rows no
+    identifier, so `position` is a place in this list and not a lasting reference. Rows that differ only in
+    amount were added into one line when captured; `source_rows` says how many, or null if not recorded."""
+    if quarter.day != 1 or quarter.month % 3 != 1:
+        raise HTTPException(422, "Give the first day of a calendar quarter")
+    found = conn.execute("""SELECT s.*, p.revision FROM law_line_standing s JOIN provenance p ON p.id=s.evidence
+        WHERE s.org_id=%s AND s.law_id=%s AND s.quarter_start=%s
+        ORDER BY s.award_id, s.period_end, s.federal_account, s.fund_code, s.program_activity_code, s.program_activity_name, s.obligation, s.line_id""",
+                         (org_id, law_id, quarter)).fetchall()
+    if not found:
+        raise HTTPException(404, "No award funding is tagged to this law in this quarter")
+    seal = sha256(json.dumps([[r["revision"], r["standing"], r["law_review_id"], r["period_end"], r["federal_account"], r["fund_code"],
+                               r["program_activity_code"], r["program_activity_name"], r["obligation"]] for r in found], default=str).encode()).hexdigest()
+    if version not in (None, seal):
+        raise HTTPException(409, "These lines changed since the first page. Start again")
+    counted, held = [r for r in found if r["standing"] == "linked"], {}
+    for r in found:
+        if r["standing"] != "linked":
+            held.setdefault(r["standing"], []).append(r)
+    chosen = counted if show == "counted" else [r for reason in sorted(held) for r in held[reason]]
+    page, running = chosen[offset:offset + limit], sum((r["obligation"] for r in chosen[:offset]), Decimal("0.00"))
+    sources = {r["id"]: r for r in conn.execute("SELECT id, public_url, retrieved_at, payload_sha256 FROM provenance WHERE id=ANY(%s)", ([r["evidence"] for r in page],))}
+    reviews = {r["id"]: r for r in conn.execute("SELECT id, locator, evidence_url FROM law_link_review WHERE id=ANY(%s)", ([r["law_review_id"] for r in page],))}
+    lines = []
+    for position, r in enumerate(page, offset + 1):
+        running += r["obligation"]
+        review = reviews.get(r["law_review_id"]) if r["standing"] == "linked" else None
+        source = sources[r["evidence"]]
+        lines.append(plain(dict(
+            {k: r[k] for k in ("award_id", "federal_account", "account_title", "program_activity_code", "program_activity_name", "fund_code",
+                               "fiscal_year", "fiscal_period", "period_end", "standing", "obligation", "source_rows", "source_reductions")},
+            position=position, running=running, award_account_obligation=r["account_obligation"], locator=review and review["locator"],
+            text_url=review and review["evidence_url"], public_url=source["public_url"], retrieved_at=source["retrieved_at"], payload_sha256=source["payload_sha256"])))
+    return dict(quarter_start=quarter, version=seal, show=show, offset=offset, limit=limit, total=_summary(chosen), counted=_summary(counted),
+                held=[dict(_summary(held[reason]), standing=reason) for reason in sorted(held)], lines=lines)
 
 
 @app.get("/api/organizations/{org_id}/coverage")

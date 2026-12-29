@@ -133,7 +133,7 @@ def capture_funding(award_ids, transport):
         if detail["total_account_obligation"] is None:
             out.skip("no_account_data")
             continue
-        lines = {}
+        lines, made_of = {}, {}
         for row, _ in _pages(out, FUNDING, dict(award_id=award_id, sort="reporting_fiscal_date", order="asc")):
             if row["transaction_obligated_amount"] is None:
                 continue  # An outlay-only row.
@@ -143,13 +143,18 @@ def capture_funding(award_ids, transport):
             key = (row["federal_account"], text(row["account_title"]), code or "", " ".join((name or "").split()),
                    row["reporting_fiscal_year"], row["reporting_fiscal_month"], row.get("disaster_emergency_fund_code") or "")
             # Rows carry no identifier and genuine rows can be identical, so they are summed, never deduplicated.
-            lines[key] = lines.get(key, 0) + Decimal(money(row["transaction_obligated_amount"]))
+            # How many rows went into the sum, and their reductions, are kept: a net line would otherwise hide a reversal.
+            amount = Decimal(money(row["transaction_obligated_amount"]))
+            lines[key] = lines.get(key, 0) + amount
+            count, reductions = made_of.get(key, (0, Decimal(0)))
+            made_of[key] = count + 1, reductions + min(amount, 0)
         out.add("award_funding", award_id, page, dict(
             award_id=award_id, recipient_uei=uei, total_obligation=money(detail["total_obligation"]),
             account_obligation=money(detail["total_account_obligation"]),
             fund_codes=_codes(detail),
             lines=[dict(federal_account=a, account_title=t, program_activity_code=c or None, program_activity_name=n or None,
-                        fiscal_year=y, fiscal_period=p, obligation=money(v), fund_code=d or None) for (a, t, c, n, y, p, d), v in sorted(lines.items())]))
+                        fiscal_year=y, fiscal_period=p, obligation=money(v), fund_code=d or None,
+                        source_rows=made_of[a, t, c, n, y, p, d][0], source_reductions=money(made_of[a, t, c, n, y, p, d][1])) for (a, t, c, n, y, p, d), v in sorted(lines.items())]))
         wanted |= {(key[0], key[4]) for key in lines if key[4] in FISCAL_YEARS}
     require(len(wanted) <= MAX_ACCOUNT_YEARS, "Request fewer awards")
     for account, year in sorted(wanted):
