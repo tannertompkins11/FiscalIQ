@@ -38,6 +38,9 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     page.locator(".rank", has_text="Meridian Vale").click()
     chains = page.locator(".chains")
     laws = chains.get_by_role("table", name="Enacted laws whose bills are cited")
+    chains.locator("section.doubtful").wait_for()
+    assert chains.get_by_label("Bill citations").input_value() == "stated" and laws.count() == 0
+    chains.get_by_label("Bill citations").select_option("supported")
     laws.locator("tbody tr").first.wait_for()
     # Doubtful matches are apart by default, with the reason and without money.
     assert "119-9901" not in laws.inner_text() and "Assumed" in laws.inner_text()
@@ -71,7 +74,7 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     page.route("**/lines?*", forget)
     chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")
     old = chains.locator(".lines")
-    old.get_by_text("Increases and reductions were not recorded").wait_for()
+    old.get_by_text("Gross increases and reductions unavailable").wait_for()
     assert "Reversals not recorded" in old.inner_text() and "Source pages not kept" in old.inner_text() and "$0.00" not in old.inner_text()
     page.unroute("**/lines?*")
     chains.get_by_role("button", name="2024 Q2, show lines").press("Enter")

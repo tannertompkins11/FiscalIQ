@@ -180,3 +180,9 @@ input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px sol
 .finder .file{flex:none}
 .file input{position:absolute;width:1px;height:1px;opacity:0}
 .file:focus-within{outline:3px solid #df8420;outline-offset:2px}
+.example{margin:0 0 18px}
+.case-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:10px 0}
+.case-facts>div{background:#eef7f6;border-radius:8px;padding:14px 16px;color:#466073;font-size:13px}
+.case-facts b{display:block;font-size:26px;color:#125e59;font-variant-numeric:tabular-nums}
+.case-facts small{font-weight:600}
+.chains select{max-width:100%}

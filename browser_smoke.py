@@ -5,7 +5,10 @@ from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
     page=browser.new_page(viewport={"width":1440,"height":1020})
-    page.goto(Path("index.html").resolve().as_uri())
+    external=[]
+    page.on("request", lambda r: external.append(r.url) if r.url.startswith("http") else None)
+    page.context.set_offline(True)
+    page.goto(Path(os.environ.get("FISCALIQ_PREVIEW","index.html")).resolve().as_uri())
     page.wait_for_selector(".rank")
     assert page.locator('.rank').count()==8
     page.get_by_label("Sector").select_option("Healthcare")
@@ -33,5 +36,6 @@ with sync_playwright() as p:
     for i in range(2):
         assert page.evaluate("document.body.scrollWidth<=innerWidth")
         page.locator(".cta").press("Enter")
+    assert not external, external
     browser.close()
 print("Browser smoke passed")

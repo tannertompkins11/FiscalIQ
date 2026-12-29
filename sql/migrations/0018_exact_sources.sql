@@ -2,8 +2,8 @@
 -- from, and doubtful bill matches are kept apart from the rest.
 
 -- 1. A line knows its reversals only if both recorded values fit its net amount. One row is either an
--- increase or a reduction. Several rows cannot net to more than their increases. Rows loaded under the
--- looser rule of migration 0016 that break this are read as unknown, never as zero.
+-- increase or a reduction. Several rows cannot net to more than their increases. Migration 0017 refuses
+-- values that break this. Lines captured before 0016 recorded nothing and are read as unknown, never as zero.
 ALTER TABLE award_funding_line
  ADD COLUMN line_no integer CHECK (line_no > 0),
  ADD COLUMN line_key text NOT NULL GENERATED ALWAYS AS (md5(federal_account || chr(31) || account_title || chr(31) || coalesce(program_activity_code, '')
@@ -21,7 +21,7 @@ WHERE l.id = n.id AND (p.projection->'lines'->(n.line_no - 1)::int->>'obligation
  AND (p.projection->'lines'->(n.line_no - 1)::int->>'fiscal_period')::int = n.fiscal_period;
 CREATE UNIQUE INDEX ON award_funding_line(award_id, line_no);
 CREATE INDEX ON award_funding_line(award_id, line_key);
-ALTER TABLE award_funding_line ADD CONSTRAINT reversals_fit_the_net_amount CHECK (source_rows IS NULL OR reversals_known) NOT VALID;
+ALTER TABLE award_funding_line ADD CONSTRAINT reversals_fit_the_net_amount CHECK (source_rows IS NULL OR reversals_known);
 
 -- 2. The responses behind each line. They hang off the accepted revision and the line's place in it, so
 -- they outlive a later revision. A page keeps its own request body, because one address serves every page.

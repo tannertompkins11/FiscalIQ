@@ -120,7 +120,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Every quarterly law total opens into the lines behind it.** `/api/organizations/{id}/chains/{law}/lines?quarter=2024-04-01` pages through the award funding lines, each with its award, account, reviewed law text, source and running total. The last running total equals the quarter. The response carries a `version`. Send it with the next page, and if any line changed in between, the answer is 409 instead of pages that do not add up. `show=held` lists the lines left out, with one reason each: withdrawn award, unreconciled award, contested source, unreviewed link and so on. A code that names several laws puts its line under each, so never add held amounts across laws.
 
-**A net line says what is inside it, or that this is unknown.** The connector adds source rows that agree on everything but the amount. It also stores how many rows went in and the sum of the negative ones, so a reversal is not hidden by netting. Older captures lack this. Since migration 0017 they read "Not recorded" everywhere, and a total that includes one has null increases and reductions, with the recorded part beside it. The record model and a database constraint both reject metadata that cannot fit the net amount: one value without the other, one row that is both an increase and a reduction, or reductions that would need negative increases. Values loaded under the looser rule that break this are treated as unknown, not repaired.
+**A net line says what is inside it, or that this is unknown.** The connector adds source rows that agree on everything but the amount. It also stores how many rows went in and the sum of the negative ones, so a reversal is not hidden by netting. Older captures lack this. Since migration 0018 they read "Not recorded" everywhere, and a total that includes one has null increases and reductions, with the recorded part beside it. The record model and a database constraint both reject metadata that cannot fit the net amount: one value without the other, one row that is both an increase and a reduction, or reductions that would need negative increases. Migration 0017 stops an upgrade if a stored value breaks this. Correct it from evidence first.
 
 **Every line names the responses it was added up from.** `source_page` holds each response's address, request body, retrieval time and hash. `funding_line_source` holds, for each accepted revision and line, the page, the row positions on it, and their net and reductions. The loader refuses a capture whose parts do not add up to the line, or that uses one row twice. `reconcile` repeats that sum from the tables. Both tables are append-only. A repeat capture with the same amounts adds missing pages without a new revision.
 
@@ -132,7 +132,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Reads use one snapshot.** Read-only connections run at REPEATABLE READ. Before, a load committing between two statements of one request, or of `reconcile`, could make a detail disagree with its total.
 
-**Doubtful bill matches are apart by default.** `citations=supported`, the default since migration 0017, counts reports that name the Congress and those whose assumed Congress nothing contradicts. `stated` keeps only the first group, `doubtful` only the doubtful, `all` everything. The default answer lists doubtful matches separately, without money. The evidence graph leaves them out too unless `doubtful=true`, and says how many connections that affects. An assumption is doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Only loaded bills can be compared.
+**Doubtful bill matches are apart by default.** `citations=supported`, the API default, counts reports that name the Congress and those whose assumed Congress nothing contradicts. `stated` keeps only the first group, `doubtful` only the doubtful, `all` everything. The panel starts with `stated`. Every answer lists doubtful matches separately, without money. The evidence graph leaves them out too unless `doubtful=true`, and says how many connections that affects. An assumption is doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Only loaded bills can be compared.
 
 **A related bill never stands in for a cited one.** Congress.gov lists related bills and who identified each relationship. Laws made from a related bill appear in their own table, outside every count and without money. Only the Congressional Research Service label "Contained in public law" is described as the law containing the bill's text. The list comes from the cited bill's own page, because the label is worded differently from the other side.
 
@@ -170,7 +170,7 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
-- An award's own hash covers its detail page. Its funding pages are stored beside it since migration 0017. Awards loaded earlier need a new capture to gain them, and `lines_without_pages` counts those.
+- An award's own hash covers its detail page. Its funding pages are stored beside it since migration 0018. Awards loaded earlier need a new capture to gain them, and `lines_without_pages` counts those.
 - USAspending funding rows have no identifier. A row that appears on two pages, or is lost between them, can only be noticed through the stated total and the date order.
 - The end check of a resumable capture reads the ends of each list again, not the middle. A change to a middle page that keeps the total goes unseen.
 - The account total stated on an award appears to cover only rows with a fund code. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
@@ -295,8 +295,14 @@ Migration 0015 requires authenticated decisions covering the entire old interval
 
 The chain detail endpoint includes a timeline of active calendar quarters. The obligation is a signed decimal string or null for no reviewed link. The citation display limit never caps quarterly counts. The funding table includes the reviewed law text URL.
 
-After migration 0017, on the same data, one run: `/api/meta` 1.05 s, one law in detail 0.29 s, lines behind a quarter 0.15 s, evidence search over 2,400 items 0.17 s, rechecking 50 saved items 0.05 s.
+After migration 0018, on the same data, one run: `/api/meta` 1.05 s, one law in detail 0.29 s, lines behind a quarter 0.15 s, evidence search over 2,400 items 0.17 s, rechecking 50 saved items 0.05 s.
 
 After migration 0016, measured on 29 December on the same data: `/api/meta` 1.06 s, one law in detail 0.40 s (0.18 before, now with left-out lines), and the lines behind one quarter 0.23 s. Every page request reads the whole quarter, to seal the version and carry the running total.
 
 `python chain_demo.py` rebuilds the offline example from a freshly seeded fictional database.
+
+### December 29 audit
+
+Migration 0017 rejects splits that imply a negative increase or two signs in a single source row. An invalid historical row will block migration until corrected from evidence. For empty or partially documented sets, gross increases and reductions are null. A known net stays available, including zero. Award URLs identify the overview only. Migration 0018 adds the exact funding pages beside them.
+
+The browser checks each line position and running balance in integer cents. Previous and next page navigation retain opening balances. The version token and the quarter amount must agree. A discrepancy stops the display. The preview uses the same code against bundled fictional data.

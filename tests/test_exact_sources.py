@@ -102,17 +102,17 @@ class ReversalTests(LineCase):
 
 
 class UpgradeTests(DatabaseCase):
-    """Rows that migration 0016 allowed, through the real upgrade."""
+    """Rows loaded before source pages were kept, through the real upgrade."""
 
     def setUp(self):
-        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m.name < "0017" or m.name == "schema.sql"]), patch.dict("tests.support._templates", clear=True) as made:
+        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m.name < "0018" or m.name == "schema.sql"]), patch.dict("tests.support._templates", clear=True) as made:
             super().setUp()
             from .support import _admin
             for name in made.values():
                 self.addCleanup(_admin, f"DROP DATABASE {name} WITH (FORCE)")
 
     def test_legacy_rows_become_unknown_and_keep_their_place(self):
-        kept = [("5.00", None, None), ("-5.00", 1, "0.00"), ("7.00", 1, "-1.00"), ("3.00", 2, "-2.00"), ("-9.00", 1, "-9.00"), ("-1.00", 2, "0.00")]
+        kept = [("5.00", None, None), ("-5.00", None, None), ("7.00", None, None), ("3.00", 2, "-2.00"), ("-9.00", 1, "-9.00"), ("-1.00", None, None)]
         lines = [dict(LINE, fiscal_period=n, obligation=o, source_rows=r, source_reductions=d) for n, (o, r, d) in enumerate(kept, 1)]
         with db.connect(self.dsn) as conn:
             run = conn.execute("INSERT INTO ingest_run(source, scope, capture_sha256) VALUES ('USAspending','{}','x') RETURNING id").fetchone()["id"]
@@ -123,7 +123,7 @@ class UpgradeTests(DatabaseCase):
                 conn.execute("""INSERT INTO award_funding_line(award_id, federal_account, account_title, fiscal_year, fiscal_period, obligation, fund_code, source_rows, source_reductions)
                     VALUES ('A',%(federal_account)s,%(account_title)s,%(fiscal_year)s,%(fiscal_period)s,%(obligation)s,'XA',%(source_rows)s,%(source_reductions)s)""", line)
             before = conn.execute("SELECT id, obligation, source_rows, source_reductions FROM award_funding_line ORDER BY id").fetchall()
-        self.assertIn("0017_exact_sources.sql", db.migrate(self.dsn))
+        self.assertIn("0018_exact_sources.sql", db.migrate(self.dsn))
         with db.connect(self.dsn) as conn:
             self.assertEqual(conn.execute("SELECT id, obligation, source_rows, source_reductions FROM award_funding_line ORDER BY id").fetchall(), before)
             after = conn.execute("SELECT line_no, reversals_known FROM award_funding_line ORDER BY id").fetchall()
@@ -131,6 +131,28 @@ class UpgradeTests(DatabaseCase):
             checks = {r["id"]: r["records"] for r in conn.execute("SELECT * FROM quality_check")}
             self.assertEqual((checks["reversals_unknown"], checks["lines_without_pages"]), (4, 6))
             self.assertEqual(reconcile.source_page_differences(conn), [])
+
+
+class ImpossibleLegacyTests(DatabaseCase):
+    def setUp(self):
+        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m.name < "0017" or m.name == "schema.sql"]), patch.dict("tests.support._templates", clear=True) as made:
+            super().setUp()
+            from .support import _admin
+            for name in made.values():
+                self.addCleanup(_admin, f"DROP DATABASE {name} WITH (FORCE)")
+
+    def test_an_impossible_split_stops_the_upgrade_without_a_trace(self):
+        with db.connect(self.dsn) as conn:
+            run = conn.execute("INSERT INTO ingest_run(source, scope, capture_sha256) VALUES ('USAspending','{}','x') RETURNING id").fetchone()["id"]
+            evidence = conn.execute("""INSERT INTO provenance(source, record_type, native_id, revision, public_url, retrieved_at, last_seen_at, payload_sha256, run_id, projection)
+                VALUES ('USAspending','award_funding','A','r','https://example.invalid/x',now(),now(),%s,%s,'{}') RETURNING id""", ("0" * 64, run)).fetchone()["id"]
+            conn.execute("INSERT INTO award_funding VALUES ('A','TESTUEI00001',0,0,%s)", (evidence,))
+            conn.execute("""INSERT INTO award_funding_line(award_id, federal_account, account_title, fiscal_year, fiscal_period, obligation, source_rows, source_reductions)
+                VALUES ('A','999-0001','T',2024,1,-5,2,-4)""")
+        with self.assertRaises(psycopg.errors.CheckViolation):
+            db.migrate(self.dsn)
+        with db.connect(self.dsn) as conn:
+            self.assertIsNone(conn.execute("SELECT to_regclass('source_page') AS t").fetchone()["t"])
 
 
 class SourcePageTests(LineCase):
