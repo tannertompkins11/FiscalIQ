@@ -29,10 +29,14 @@ jobs:
       - run: python -m unittest -v
       - run: npm ci
       - name: Build and confirm the committed bundle is current
-        run: npm run build && git diff --exit-code app.js
+        run: npm run build && git diff --exit-code app.js style.css
       - run: npm run test:cases
       - run: python -m playwright install --with-deps chromium
       - run: python browser_smoke.py
+      - name: Check the single-file preview
+        run: |
+          python build_preview.py "$RUNNER_TEMP/FiscalIQ_Demo.html"
+          FISCALIQ_PREVIEW="$RUNNER_TEMP/FiscalIQ_Demo.html" python browser_smoke.py
       - name: Check the dashboard against the API
         run: |
           createdb -h 127.0.0.1 -U postgres fiscaliq_demo
@@ -43,3 +47,4 @@ jobs:
           curl -s --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8000/api/meta
           python browser_live.py
           python browser_cases.py
+          python browser_design.py

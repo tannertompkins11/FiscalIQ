@@ -17,7 +17,7 @@ with sync_playwright() as p:
     page.get_by_role("button",name="Lobbying expenses",exact=False).press("Enter")
     page.locator(".rank").last.press("Enter")
     page.locator(".cta").press("Enter")
-    page.get_by_text("SIM BILL 2023-6").first.wait_for()
+    page.locator(".node", has_text="SIM BILL 2023-6").wait_for()
     page.locator(".example > details > summary").press("Enter")
     page.locator(".quarter-data summary").press("Enter")
     table = page.get_by_role("table", name="Calendar quarter evidence")

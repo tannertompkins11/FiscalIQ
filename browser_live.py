@@ -17,7 +17,9 @@ with sync_playwright() as p:
     page.get_by_text("$2.02B").wait_for()  # Matches the published fixture total for 2025.
     page.locator(".records tbody tr").first.wait_for()
     page.locator(".quarters .bar").first.wait_for()
-    assert page.locator(".quarters .bar").count() == 12
+    # Twelve quarters, and one without a reported amount is marked as missing instead of drawn as zero.
+    assert page.locator(".quarters .bar, .quarters .none").count() == 12
+    assert page.locator(".quarters .none").count() == page.locator('.quarters button[aria-label*="no amount reported"]').count() > 0
     # Program funding stays apart from calendar-year totals, and a capture gap is stated next to the number.
     page.locator(".funding tbody tr").first.wait_for()
     assert "does not say which contract action" in page.locator(".funding").inner_text()

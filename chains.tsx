@@ -3,6 +3,7 @@ import {useState} from "react"
 import {held} from "./casefile"
 import {Link,short,usd,useApi} from "./live"
 import {SaveButton,money} from "./cases"
+import {Part} from "./ui"
 
 type Law = {law_id:string,bill_id:string,title:string,enacted_on:string,filings:number,filings_before:number,filings_same_quarter:number,
   filings_after:number,stated_filings:number,inferred_filings:number,ambiguous_filings:number,tagged_obligation:string|null,tagged_awards:number,appropriated_accounts:number}
@@ -77,7 +78,7 @@ export function Pages({pages,name}:{pages:Page[],name:string}){
   if(!pages.length)return <span>Source pages not kept</span>
   return <details className="pages"><summary aria-label={`Source pages of ${name}`}>{plural(pages.length,"source page")}</summary>
     {pages.map((p,i)=><div key={i}><b>Page {p.page??"?"}</b>, {p.rows===1?"row":"rows"} {p.positions.join(", ")}: {exactUSD(p.obligation)}{Number(p.reductions)!==0&&` with ${exactUSD(p.reductions)} reduced`}
-      <br/><span>{p.payload_sha256&&<span title={p.payload_sha256}>SHA-256 {p.payload_sha256.slice(0,10)}… · {p.retrieved_at?.slice(0,10)} · </span>}<code>{JSON.stringify(p.request)}</code> </span><Link url={p.public_url}/></div>)}</details>
+      <br/><span>{p.payload_sha256&&<span title={p.payload_sha256}>SHA-256 {p.payload_sha256.slice(0,10)}…, {p.retrieved_at?.slice(0,10)}, </span>}<code>{JSON.stringify(p.request)}</code> </span><Link url={p.public_url}/></div>)}</details>
 }
 function QuarterLines(asked:Asked){
   const [attempt,T]=useState(0)
@@ -99,9 +100,9 @@ function LinePage({origin,org,quarter,name,expected,restart}:Asked&{restart:()=>
   return <div className="lines"><h4>{name}: {show==="counted"?"award funding lines in the total":"lines left out of the total"}</h4>
     {d.counted.lines>0&&d.held.length>0&&<div className="switch">{([["counted","In the total",d.counted.lines],["held","Left out",d.held.reduce((n,h)=>n+h.lines,0)]] as const).map(([k,label,n])=>
       <button key={k} aria-pressed={show===k} onClick={()=>{S(k);A({...firstPage,version:d.version})}}>{label} ({n})</button>)}</div>}
-    {show==="held"&&d.held.map(h=><div className="pair" key={h.standing}><span>{held[h.standing]??h.standing}</span><b>{plural(h.lines,"line")} · {exactUSD(h.obligation!)}</b></div>)}
-    <div className="scroll"><table aria-label={`${name} funding lines`}><thead><tr><th>#</th><th>Award</th><th>Federal account</th><th>Reported in</th><th>{show==="held"?"Why it is left out":"Law text reviewed"}</th><th>Obligation</th><th>Running total</th></tr></thead><tbody>
-      {d.lines.map(l=><tr key={l.position}><td>{l.position}</td><td className="id">{l.award_id}<br/><Link url={l.public_url}/><Pages pages={l.pages} name={`line ${l.position}`}/>{org&&show==="counted"&&<SaveButton item={`${org}|funding|${l.award_id}:${l.line_key}`} name={`line ${l.position}`}/>}</td><td>{l.account_title}<br/><span>{l.federal_account} · code {l.fund_code}</span></td>
+    {show==="held"&&d.held.map(h=><div className="pair" key={h.standing}><span>{held[h.standing]??h.standing}</span><b>{plural(h.lines,"line")}, {exactUSD(h.obligation!)}</b></div>)}
+    <div className="scroll"><table aria-label={`${name} funding lines`}><thead><tr><th>#</th><th>Award</th><th>Federal account</th><th>Reported in</th><th>{show==="held"?"Why it is left out":"Law text reviewed"}</th><th className="num">Obligation</th><th className="num">Running total</th></tr></thead><tbody>
+      {d.lines.map(l=><tr key={l.position}><td>{l.position}</td><td className="id">{l.award_id}<br/><Link url={l.public_url}/><Pages pages={l.pages} name={`line ${l.position}`}/>{org&&show==="counted"&&<SaveButton item={`${org}|funding|${l.award_id}:${l.line_key}`} name={`line ${l.position}`}/>}</td><td>{l.account_title}<br/><span>{l.federal_account}, code {l.fund_code}</span></td>
         <td>FY {l.fiscal_year}, period {l.fiscal_period}<br/><span>{l.program_activity_name??"No program activity stated"}</span></td>
         <td>{show==="held"?held[l.standing]??l.standing:<>{l.locator} {l.text_url&&<Link url={l.text_url}/>}</>}</td><td className="sum">{exactUSD(l.obligation)}{inside(l)&&<><br/><span>{inside(l)}</span></>}</td><td className="sum">{exactUSD(l.running)}</td></tr>)}</tbody></table></div>
     {d.total.obligation!==null&&<p>Lines {d.offset+1} to {end} of {d.total.lines}, on {plural(d.total.awards,"award")}. {gross(d.total)}{" "}
@@ -120,7 +121,7 @@ function Timeline({data,origin,org}:{data:Chain,origin:Origin,org?:string}){
   const W=Math.max(620,110+count*34),step=(W-110)/count,x=(q:number)=>110+(q-first)*step
   const top=Math.max(0,...money.values()),bottom=Math.min(0,...money.values()),y=(v:number)=>62+(top-v)/(top-bottom||1)*84
   const right=x(enacted)>W-220,name=(q:number)=>`${Math.floor(q/4)} Q${q%4+1}`
-  return <><div className="scroll"><svg className="timeline" viewBox={`0 0 ${W} 186`} style={{minWidth:W}} role="img" aria-label="Reports citing the bill and award money tagged to the law, by calendar quarter. Exact values are in the tables below.">
+  return <><div className="scroll"><svg className="timeline" viewBox={`0 0 ${W} 186`} style={{minWidth:W,maxWidth:W*1.12}} role="img" aria-label="Reports citing the bill and award money tagged to the law, by calendar quarter. Exact values are in the tables below.">
     <text x="0" y="37">Reports citing it</text><text x="0" y="104">Money tagged</text><text x="0" y="119">to the law</text>
     <rect className="enacted" x={x(enacted)} y="18" width={step} height="142"/><text x={right?x(enacted)+step:x(enacted)} y="12" textAnchor={right?"end":"start"}>Enacted this quarter, {data.law.enacted_on}</text>
     {Array.from({length:count/4},(_,i)=><g key={i}><line className="year" x1={x(first+i*4)} x2={x(first+i*4)} y1="18" y2="160"/><text x={x(first+i*4)+4} y="178">{(first+i*4)/4}</text></g>)}
@@ -128,7 +129,7 @@ function Timeline({data,origin,org}:{data:Chain,origin:Origin,org?:string}){
     {data.timeline.filter(q=>q.filings>0).map(q=>{const k=quarter(q.quarter_start);return <g key={k} className="mark"><rect x={x(k)} y="18" width={step} height="32" fill="transparent"/>
       <circle cx={x(k)+step/2} cy="33" r="9"/><text className="count" x={x(k)+step/2} y="37">{q.filings}</text><title>{`${name(k)}: ${plural(q.filings,"report")}`}</title></g>})}
     {[...money].map(([k,v])=><g key={k} className="mark"><rect x={x(k)} y="58" width={step} height="96" fill="transparent"/>
-      <rect className="bar" x={x(k)+step/2-10} width="20" rx="3" y={Math.min(y(v),y(0))} height={Math.max(1,Math.abs(y(v)-y(0)))}/><title>{`${name(k)}: ${usd(v)}`}</title></g>)}
+      <rect className="bar" x={x(k)+step/2-10} width="20" y={Math.min(y(v),y(0))} height={Math.max(1,Math.abs(y(v)-y(0)))}/><title>{`${name(k)}: ${usd(v)}`}</title></g>)}
   </svg></div>
     <details className="quarter-data"><summary>Quarterly totals and reporting gaps</summary>
       <p>Quarters with at least one citation or funding record. Dates reflect reporting periods. A missing link has no dollar value. Select an amount to see every award line behind it.</p>
@@ -148,22 +149,21 @@ function Detail({org,law,basis}:{org:string,law:string,basis:Basis}){
 }
 
 export function WorkedExample(){
-  return <article className="records chains example">
-    <small>FICTIONAL CASE STUDY · MERIDIAN VALE</small>
-    <details><summary>Trace a cited bill to award records</summary>
+  return <section className="section chains example">
+    <details><summary>Worked example: trace a cited bill to award records</summary>
       <div className="case-facts">
-        <div><small>Citing reports</small><b>{demo.law.filings}</b>Congress inferred in all four</div>
-        <div><small>Quarters with tagged funds</small><b>{demo.timeline.filter(q=>q.obligation!==null).length}</b>Includes signed changes</div>
-        <div><small>Excluded lines</small><b>{demo.timeline.reduce((n,q)=>n+q.held_lines,0)}</b>Inspect the reason below</div>
+        <div><span>Citing reports</span><b>{demo.law.filings}</b><span>Congress inferred in all four</span></div>
+        <div><span>Quarters with tagged funds</span><b>{demo.timeline.filter(q=>q.obligation!==null).length}</b><span>Includes signed changes</span></div>
+        <div><span>Excluded lines</span><b>{demo.timeline.reduce((n,q)=>n+q.held_lines,0)}</b><span>Inspect the reason below</span></div>
       </div>
-      <p>Separate example covering all loaded years. Open quarterly totals and select an amount to check the award lines. The records cannot establish why an award was made.</p>
+      <p>Separate fictional case, Meridian Vale, covering all loaded years. Open quarterly totals and select an amount to check the award lines. The records cannot establish why an award was made.</p>
       <Records d={demo as Chain} origin={{stored:demo.lines as unknown as Record<string,Record<string,Lines>>}}/>
     </details>
-  </article>
+  </section>
 }
 
 function Records({d,origin,org}:{d:Chain,origin:Origin,org?:string}){
-  return <section className="proof"><h3>{d.law.title} · P.L. {d.law.law_id}</h3>
+  return <section className="proof chain-proof"><h3>{d.law.title}, P.L. {d.law.law_id}</h3>
     <p>{assumed(d.law)}. All loaded years. A report covers a whole quarter. Order in time does not show cause.</p>
     {d.law.ambiguous_filings>0&&<p className="problem">In {plural(d.law.ambiguous_filings,"report")}, the bill number also fits another Congress or the assumed bill did not exist yet. This match is doubtful. It is not a confirmed relationship.</p>}
     {d.law.doubtful_left_out>0&&<p>{plural(d.law.doubtful_left_out,"more report")} may cite this bill, but the match is doubtful. {d.law.doubtful_left_out===1?"It is":"They are"} listed under doubtful matches and not counted here.</p>}
@@ -174,12 +174,12 @@ function Records({d,origin,org}:{d:Chain,origin:Origin,org?:string}){
       {d.law.filings>d.citations.length&&<p>Showing {d.citations.length} of {d.law.filings} reports.</p>}</div>
     <h3>2. Enactment</h3><p>The legislative record lists bill {d.law.bill_id} becoming Public Law {d.law.law_id} on {d.law.enacted_on}. <Link url={d.law.public_url}/></p>
     <h3>3. Award money tagged to the law</h3>
-    {d.funding.length?<div className="scroll"><table><thead><tr><th>Period ending</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th>Obligations reported</th><th>Law text reviewed</th></tr></thead><tbody>
-      {d.funding.map((f,i)=><tr key={i}><td className="date">{f.period_end}<br/><span>FY {f.fiscal_year}, period {f.fiscal_period}</span></td><td>{f.account_title}<br/><span>{f.federal_account}</span></td><td>{f.fund_code}</td><td>{f.awards}</td><td>{exactUSD(f.obligation)}</td><td>{f.locator}<br/><Link url={f.text_url}/></td></tr>)}</tbody></table></div>
+    {d.funding.length?<div className="scroll"><table><thead><tr><th>Period ending</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th className="num">Obligations reported</th><th>Law text reviewed</th></tr></thead><tbody>
+      {d.funding.map((f,i)=><tr key={i}><td className="date">{f.period_end}<br/><span>FY {f.fiscal_year}, period {f.fiscal_period}</span></td><td>{f.account_title}<br/><span>{f.federal_account}</span></td><td>{f.fund_code}</td><td>{f.awards}</td><td className="sum">{exactUSD(f.obligation)}</td><td>{f.locator}<br/><Link url={f.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed fund code ties this organization&#8217;s awards to this law.</p>}
     {d.appropriations.length>0&&<><h3>Also: appropriations to accounts behind the awards</h3><p>These amounts went to the whole account. None is attributed to an award.</p>
-      <div className="scroll"><table><thead><tr><th>Enacted paragraph</th><th>Treasury account</th><th>Award funding years</th><th>Amount enacted</th><th>Evidence</th></tr></thead><tbody>
-      {d.appropriations.map(a=><tr key={a.treasury_account+a.statute_page}><td>{a.heading}<br/><span>{a.statute_page}</span></td><td>{a.account_title}<br/><span>{a.treasury_account}</span></td><td>{a.award_years.map(y=>`FY ${y}`).join(", ")}</td><td>{exactUSD(a.amount)}</td>
+      <div className="scroll"><table><thead><tr><th>Enacted paragraph</th><th>Treasury account</th><th>Award funding years</th><th className="num">Amount enacted</th><th>Evidence</th></tr></thead><tbody>
+      {d.appropriations.map(a=><tr key={a.treasury_account+a.statute_page}><td>{a.heading}<br/><span>{a.statute_page}</span></td><td>{a.account_title}<br/><span>{a.treasury_account}</span></td><td>{a.award_years.map(y=>`FY ${y}`).join(", ")}</td><td className="sum">{exactUSD(a.amount)}</td>
         <td>Law text <Link url={a.text_url}/><br/>{a.crosswalk_locator} <Link url={a.crosswalk_url}/></td></tr>)}</tbody></table></div></>}
   </section>
 }
@@ -203,13 +203,13 @@ function Doubts({org,law}:{org:string,law:string}){
 export function ChainPanel({org,year}:{org:string,year:number}){
   const [basis,B]=useState<Basis>("stated"),chains=useApi<Chains>(`/api/organizations/${org}/chains?fiscal_year=${year}&citations=${basis}`),[picked,P]=useState(""),[doubt,D]=useState("")
   const d=chains.data,open=picked.startsWith(org+"|")?picked.slice(org.length+1):"",total=d?.bills.reduce((n,b)=>n+b.bills,0)??0
-  return <article className="records chains"><small>CITED BILLS TO AWARDS &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Where cited bills and award funding meet</h2>
-    <label>Bill citations<select value={basis} onChange={e=>B(e.target.value as Basis)}><option value="stated">Only where the report states the Congress</option><option value="supported">Stated or assumed, without doubtful matches</option><option value="all">All, doubtful matches mixed in</option></select></label>
+  return <Part id="chains" className="records chains" title="Where cited bills and award funding meet" scope={`Fiscal year ${year}, October ${year-1} to September ${year}`}>
+    <label className="inline">Bill citations<select value={basis} onChange={e=>B(e.target.value as Basis)}><option value="stated">Only where the report states the Congress</option><option value="supported">Stated or assumed, without doubtful matches</option><option value="all">All, doubtful matches mixed in</option></select></label>
     {chains.error&&<p role="alert" className="problem">Some data could not be loaded. {chains.error}</p>}
     {d&&<><p>{d.notice}</p>
-      <p><b>{plural(total,"bill")} cited in all loaded years{basis==="stated"&&" with the Congress stated"}.</b>{d.doubtful.bills_only>0&&` ${d.doubtful.bills_only} more only through a doubtful match.`} {outcomes.flatMap(([k,label])=>{const n=d.bills.find(b=>b.outcome===k)?.bills;return n?[`${n} ${label}`]:[]}).join(" · ")}</p>
+      <p><b>{plural(total,"bill")} cited in all loaded years{basis==="stated"&&" with the Congress stated"}.</b>{d.doubtful.bills_only>0&&` ${d.doubtful.bills_only} more only through a doubtful match.`} {outcomes.flatMap(([k,label])=>{const n=d.bills.find(b=>b.outcome===k)?.bills;return n?[`${n} ${label}`]:[]}).join(", ")}.</p>
       {d.laws.length>0&&<div className="scroll"><table aria-label="Enacted laws whose bills are cited"><thead><tr><th>Enacted law</th><th>Match</th><th>Reports citing its bill</th><th>Before / same quarter / after enactment</th><th>Tagged on awards in FY {year}</th><th>Accounts with a reviewed appropriation</th><th/></tr></thead><tbody>
-        {d.laws.map(l=><tr key={l.law_id}><td>{l.title}<br/><span>P.L. {l.law_id} · {l.bill_id}</span></td><td><Match l={l}/></td><td>{l.filings}<br/><span>{assumed(l)}{l.ambiguous_filings>0&&`, doubtful in ${l.ambiguous_filings}`}</span></td><td>{l.filings_before} / {l.filings_same_quarter} / {l.filings_after}</td>
+        {d.laws.map(l=><tr key={l.law_id}><td>{l.title}<br/><span>P.L. {l.law_id}, {l.bill_id}</span></td><td><Match l={l}/></td><td>{l.filings}<br/><span>{assumed(l)}{l.ambiguous_filings>0&&`, doubtful in ${l.ambiguous_filings}`}</span></td><td>{l.filings_before} / {l.filings_same_quarter} / {l.filings_after}</td>
           <td>{l.tagged_obligation===null?"No reviewed link":<span title={usd(l.tagged_obligation)}>{short(l.tagged_obligation)} on {plural(l.tagged_awards,"award")}</span>}</td><td>{l.appropriated_accounts||"None"}</td>
           <td><button className="link" aria-expanded={open===l.law_id} onClick={()=>P(open===l.law_id?"":org+"|"+l.law_id)}>{open===l.law_id?"Hide records":"Show records"}</button></td></tr>)}</tbody></table></div>}
       {open&&d.laws.some(l=>l.law_id===open)&&<Detail key={open+basis} org={org} law={open} basis={basis}/>}
@@ -217,13 +217,13 @@ export function ChainPanel({org,year}:{org:string,year:number}){
       {d.doubtful.bills>0&&<section className="doubtful"><h3>Doubtful matches, kept apart</h3>
         <p>In these reports the Congress is assumed, and a loaded record speaks against the assumption: the same number existed in another Congress, or the bill came later. They are not confirmed relationships. They are in no count above and no award money is shown for them. {plural(d.doubtful.bills,"bill")} affected.</p>
         {d.doubtful.laws.length>0&&<div className="scroll"><table aria-label="Doubtful matches"><thead><tr><th>Law the assumed bill became</th><th>Doubtful reports</th><th>Other reports citing it</th><th/></tr></thead><tbody>
-          {d.doubtful.laws.map(l=><tr key={l.law_id}><td>{l.title}<br/><span>P.L. {l.law_id} · {l.bill_id}</span></td><td>{l.filings}</td><td>{l.supported_filings||"None"}</td>
+          {d.doubtful.laws.map(l=><tr key={l.law_id}><td>{l.title}<br/><span>P.L. {l.law_id}, {l.bill_id}</span></td><td>{l.filings}</td><td>{l.supported_filings||"None"}</td>
             <td><button className="link" aria-expanded={doubt===l.law_id} onClick={()=>D(doubt===l.law_id?"":l.law_id)}>{doubt===l.law_id?"Hide records":"Show records"}</button></td></tr>)}</tbody></table></div>}
         {doubt&&d.doubtful.laws.some(l=>l.law_id===doubt)&&<Doubts key={org+doubt} org={org} law={doubt}/>}</section>}
       {d.related.length>0&&<section className="related"><h3>Laws made from a different, related bill</h3>
         <p>The loaded records do not confirm enactment under the cited bill number. Congress.gov relates it to another bill that did. The two can differ, so these laws are not counted above and no award money is shown for them.</p>
         <div className="scroll"><table aria-label="Related bills that became law"><thead><tr><th>Cited bill</th><th>Reports citing it</th><th>Related bill and law</th><th>What Congress.gov says</th><th>Source</th></tr></thead><tbody>
           {d.related.map(r=><tr key={r.bill_id+r.law_id}><td>{r.bill_title??r.bill_id}<br/><span>{r.bill_id}</span></td><td>{r.filings}<br/><span>{assumed(r)}</span></td>
-            <td>{r.law_title}<br/><span>{r.related_bill_id} · P.L. {r.law_id} · {r.enacted_on}</span></td><td><b>{r.text_in_law?"CRS lists this bill as contained in the law":"Related only"}</b><br/><span>{r.relationships.join(", ")}</span></td><td><Link url={r.public_url}/></td></tr>)}</tbody></table></div></section>}</>}
-  </article>
+            <td>{r.law_title}<br/><span>{r.related_bill_id}, P.L. {r.law_id}, {r.enacted_on}</span></td><td><b>{r.text_in_law?"CRS lists this bill as contained in the law":"Related only"}</b><br/><span>{r.relationships.join(", ")}</span></td><td><Link url={r.public_url}/></td></tr>)}</tbody></table></div></section>}</>}
+  </Part>
 }

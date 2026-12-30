@@ -1,0 +1,51 @@
+.masthead{position:sticky;top:0;z-index:5;display:flex;align-items:stretch;gap:clamp(20px,4vw,56px);height:var(--bar);padding:0 max(var(--gutter),calc((100vw - var(--page))/2 + var(--gutter)));background:var(--ink);color:#fff}
+.masthead :focus-visible{outline-color:#fff;outline-offset:-3px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand strong{font:600 20px/1 var(--serif);letter-spacing:0}
+.mark-logo path{fill:#fff}
+.mark-logo .gap{fill:none;stroke:#fff;stroke-width:1.4}
+.dataset{order:3;margin-left:6px;padding:2px 8px;border:1px solid #c9943d;font-size:12px;font-weight:600;color:#ffd894;white-space:nowrap}
+.dataset.public{border-color:#8794a2;color:#e6ebf0}
+.masthead nav{display:flex;gap:clamp(16px,2.4vw,32px)}
+.masthead nav button{position:relative;font-weight:600;color:#bcc7d2;white-space:nowrap}
+.masthead nav button::after{content:"";position:absolute;inset:auto 0 0;height:3px;background:transparent}
+.masthead nav button:hover{color:#fff}
+.masthead nav [aria-current]{color:#fff}
+.masthead nav [aria-current]::after{background:#fff}
+.held{font-weight:700;color:#ffd894}
+main{max-width:var(--page);margin:auto;padding:0 var(--gutter) 40px}
+/* The tint runs to both window edges on any width, without widening the page. */
+.notice{--tint:var(--caution-wash);padding:8px 0;font-size:13px;color:var(--caution);background:var(--tint);box-shadow:0 0 0 100vmax var(--tint);clip-path:inset(0 -100vmax)}
+.notice.public{--tint:var(--wash);color:var(--ink)}
+.notice p{margin:0;max-width:none}
+.page-head{display:flex;justify-content:space-between;align-items:flex-end;gap:20px 40px;flex-wrap:wrap;padding:28px 0 22px}
+.page-head>div:first-child{flex:1 1 440px}
+.lead{margin:8px 0 0;font-size:16px;line-height:1.45;color:var(--ink-2);min-height:23px;text-wrap:pretty}
+.filters{display:flex;gap:12px}
+.filters label:first-child{width:168px}
+.filters label+label{width:132px}
+.section{padding-top:22px;margin-top:36px;border-top:2px solid var(--ink)}
+.section>h2+:not(.scope){margin-top:14px}
+.section>h2{scroll-margin-top:calc(var(--bar) + 24px)}
+.scope{margin:2px 0 14px;font-size:13px;color:var(--ink-2)}
+.section h3{margin:26px 0 8px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px 48px}
+.two h3{margin-top:8px}
+.coverage-more>summary{font:600 18px/1.4 var(--serif);color:var(--ink)}
+footer{margin-top:44px;padding-top:16px;border-top:1px solid var(--rule);font-size:13px;color:var(--ink-2)}
+footer a{margin-left:12px;display:inline-block}
+@media (max-width:720px){
+  /* The first row stays, so the data label is always in view. The tabs scroll away with the page. */
+  .masthead{display:contents}
+  .brand{position:sticky;top:0;z-index:5;height:44px;padding:0 var(--gutter);background:var(--ink);color:#fff}
+  .dataset{margin-left:auto}
+  .masthead nav{background:var(--ink);padding:0 var(--gutter);gap:20px;overflow-x:auto;border-top:1px solid #35414e}
+  .masthead nav button{min-height:44px;font-size:14px}
+  .page-head{padding:20px 0 16px}
+  .page-head>div:first-child{flex-basis:100%}
+  .filters{width:100%}
+  .filters label:first-child,.filters label+label{flex:1;width:auto}
+  .two{grid-template-columns:1fr}
+  .lead{font-size:15px}
+}
+@media (max-width:340px){.brand strong{font-size:18px}.masthead nav{gap:14px}.masthead nav button{font-size:13px}}
