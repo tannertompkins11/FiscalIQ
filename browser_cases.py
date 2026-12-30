@@ -1,5 +1,6 @@
 """Browser check of doubtful matches, source pages and the investigation workspace. Start `python -m fiscaliq serve` on synthetic data first."""
 import csv
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -89,6 +90,10 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     page.get_by_role("button", name="Investigations").click()
     saved().locator("tbody tr").nth(2).wait_for()
     page.get_by_text("3 unchanged, 0 changed, 0 unavailable").wait_for()
+
+    # The time of the check is stated in UTC, whatever time zone the database answers in.
+    shown = page.locator(".check-line").inner_text().split("Checked ")[1][:16]
+    assert abs((datetime.now(timezone.utc) - datetime.strptime(shown, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)).total_seconds()) < 300, shown
 
     page.get_by_label("Case title").fill("Vale <b>review</b>")
     page.get_by_label("Question or scope").fill("Which records name P.L. 118-9901?")

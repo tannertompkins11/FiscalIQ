@@ -97,3 +97,7 @@ test("a case file gives references and notes, never facts",()=>{
     broken(f=>f.cases[0].items=Array(201).fill(f.cases[0].items[0])),broken(f=>f.cases=Array(101).fill(f.cases[0]))])
     assert.throws(()=>m.readFile(t,"synthetic"),Error,t.slice(0,60))
 })
+test("times are stated in UTC whatever offset the database uses",()=>{
+  assert.equal(m.utc("2026-12-30T14:30:26.48-07:00"),"2026-12-30 21:30 UTC")
+  assert.equal(m.utc("2026-12-30T21:30:26Z"),"2026-12-30 21:30 UTC")
+})

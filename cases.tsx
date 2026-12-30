@@ -88,5 +88,5 @@ export function SaveButton({item,name}:{item:string,name:string}){
   return <button className="save" disabled={state==="…"} aria-label={`Save ${name} to ${c?`case ${c.title}`:"a new case"}`} title={state} onClick={async()=>{
     S("…")
     try{await add(item);S("")}catch(e){S(e instanceof Error?e.message:"Request failed")}
-  }}>{state&&state!=="…"?`Not saved. ${state}`:"+ Case"}</button>
+  }}>{state&&state!=="…"?`Not saved. ${state}`:"Save to case"}</button>
 }

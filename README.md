@@ -19,13 +19,21 @@ npm ci
 npm run build
 ```
 
-The build type-checks src.tsx and bundles demo.json into app.js. Rebuild after fixture changes. The CSS and HTML stay separate. Optional browser checks use Python Playwright with Chromium.
+The build type-checks the interface, bundles demo.json into app.js, and compiles `styles/` and the two embedded fonts into style.css. Rebuild after changing a fixture, a component or a style. Edit `styles/`, never style.css. Optional browser checks use Python Playwright with Chromium.
 
 ```powershell
 py -3 -m pip install playwright
 py -3 -m playwright install chromium
 py -3 browser_smoke.py
 ```
+
+## Interface
+
+- `figures.ts` holds the arithmetic behind ranks, shares and changes. It uses exact cents. A percentage change is left out when its base is zero or negative, or when either year has partial coverage. The same rule applies to totals.
+- `overview.tsx`, `trail.tsx` and `ui.tsx` are shared by the offline fixture and the API-backed app.
+- `styles/base.css` holds every color, type and spacing token.
+- `browser_design.py` checks widths from 320 to 1920, contrast, target sizes, keyboard use, hard cases, slow and failed requests, and the path from a filter to a printed report. Start the API on synthetic data first.
+- Public Sans and Source Serif 4 are embedded as subsets under the SIL Open Font License. Nothing is fetched from another host.
 
 ## Data engineering
 
@@ -38,8 +46,8 @@ See [project charter and checkpoint](docs/CHARTER.md) for scope and sequencing.
 
 See [USAspending pilot](docs/SPENDING.md) and the [publication gate](docs/PUBLICATION_GATE.md). Keep all real-data staging files outside this repository.
 
-In the offline Influence Explorer, expand **Trace a cited bill to award records** for a separate fictional Meridian Vale case. Expand **Quarterly totals and reporting gaps** for exact amounts. Select an amount to see the award lines behind it. This case covers all loaded years and stays fixed when the overview filters change.
+In the offline Influence Explorer, expand **Worked example: trace a cited bill to award records** for a separate fictional Meridian Vale case. Expand **Quarterly totals and reporting gaps** for exact amounts. Select an amount to see the award lines behind it. This case covers all loaded years and stays fixed when the overview filters change.
 
 ### Single-file preview
 
-After `npm run build`, run `python build_preview.py`. Open `FiscalIQ_Demo.html` and select **Influence Explorer → Trace a cited bill to award records → Quarterly totals and reporting gaps**. A quarter amount opens the counted lines. The first quarter of 2023 has an excluded line you can inspect. This fictional preview cannot connect to a database, even when served over HTTP. Use the regular application for the API.
+After `npm run build`, run `python build_preview.py`. Open `FiscalIQ_Demo.html` and select **Influence Explorer → Worked example: trace a cited bill to award records → Quarterly totals and reporting gaps**. A quarter amount opens the counted lines. The first quarter of 2023 has an excluded line you can inspect. This fictional preview cannot connect to a database, even when served over HTTP. Use the regular application for the API.

@@ -18,7 +18,7 @@ def bundle():
             raise ValueError(f"Expected a single {tag} in index.html")
         html = html.replace(tag, replacement)
     return html.replace("<head>", '<head><meta name="fiscaliq-offline" content="synthetic"><meta http-equiv="Content-Security-Policy" '
-                        'content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; connect-src \'none\'">')
+                        'content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; font-src data:; img-src data:; connect-src \'none\'">')
 
 
 if __name__ == "__main__":
