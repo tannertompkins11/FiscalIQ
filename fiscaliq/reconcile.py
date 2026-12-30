@@ -364,6 +364,90 @@ def source_page_differences(conn):
     return wrong
 
 
+def _year(year):
+    return date(year, 1, 1), date(year + 1, 1, 1)
+
+
+def _days(spans, year):
+    """The days of one calendar year inside any of the given (first, stop) spans."""
+    first, stop = _year(year)
+    return {n for a, b in spans for n in range(max(a, first).toordinal(), min(b, stop).toordinal())}
+
+
+def _family_rows(conn, contested):
+    """{(searched recipient, year): {member: cents}} for listings nothing contradicts."""
+    found = {(r["searched_uei"], r["year"]): {} for r in conn.execute("SELECT * FROM recipient_family") if r["evidence"] not in contested}
+    for r in conn.execute("SELECT f.searched_uei, f.year, m.* FROM recipient_family_member m JOIN recipient_family f USING (family_id)"):
+        if (r["searched_uei"], r["year"]) in found:
+            found[r["searched_uei"], r["year"]][r["member_uei"]] = int(r["obligation"] * 100)
+    return found
+
+
+def families(conn):
+    """{(organization, searched recipient, year, member): (standing, cents)}, worked out from the review log."""
+    synthetic, result = db.dataset_kind(conn) == "synthetic", {}
+    held = [m for m in _approvals(conn) if m["scheme"] == "uei"]
+    rejected = {(r["identifier"], r["org_id"]) for r in conn.execute("SELECT * FROM mapping_review WHERE scheme='uei' AND decision='rejected'")
+                if synthetic or r["login"]}
+    for (searched, year), members in _family_rows(conn, _contested(conn)).items():
+        first, stop = _year(year)
+        spans = {}
+        for m in held:
+            if m["first"] < stop and m["stop"] > first:
+                spans.setdefault(m["identifier"], {}).setdefault(m["org_id"], []).append((m["first"], m["stop"]))
+        for org in spans.get(searched, ()):
+            for member, cents in members.items():
+                owners = spans.get(member, {})
+                standing = ("counted" if len(_days(owners[org], year)) == (stop - first).days else "part_year") if org in owners else (
+                    "elsewhere" if owners else "rejected" if (member, org) in rejected else "undecided")
+                result[org, searched, year, member] = standing, cents
+    return result
+
+
+def family_differences(conn):
+    """Family members whose standing or amount differs between the view and the review log."""
+    sql = {(r["org_id"], r["searched_uei"], r["year"], r["member_uei"]): (r["standing"], int(r["obligation"] * 100))
+           for r in conn.execute("SELECT * FROM family_standing")}
+    return _unequal(sql, families(conn))
+
+
+def recipient_years(conn):
+    """{(organization, recipient, year): (status, loaded cents, stated cents, days covered)}, without the SQL views."""
+    contested, held = _contested(conn), {}
+    for m in _approvals(conn):
+        if m["scheme"] == "uei":
+            held.setdefault((m["org_id"], m["identifier"]), []).append((m["first"], m["stop"]))
+    windows, loaded = {}, {}
+    for r in conn.execute("SELECT recipient_uei, start_date, end_date, evidence FROM award_window"):
+        if r["evidence"] not in contested:
+            windows.setdefault(r["recipient_uei"], []).append((r["start_date"], r["end_date"] + timedelta(days=1)))
+    for a in _actions(conn, contested).to_dict("records"):
+        loaded.setdefault((a["recipient_uei"], a["action_date"].year), []).append((a["action_date"], int(a["obligation"] * 100)))
+    stated = {k: members.get(k[0], 0) for k, members in _family_rows(conn, contested).items()}
+    result = {}
+    for (org, uei), spans in held.items():
+        for year in (2023, 2024, 2025):
+            approved = _days(spans, year)
+            if not approved:
+                continue
+            whole = (_year(year)[1] - _year(year)[0]).days
+            covered = _days(windows.get(uei, ()), year)
+            cents = sum(c for day, c in loaded.get((uei, year), ()) if day.toordinal() in approved)
+            total = stated.get((uei, year))
+            status = ("part_year" if len(approved) < whole else "no_total" if total is None else "incomplete" if len(covered) < whole
+                      else "matches" if abs(cents - total) <= 1 else "differs")
+            result[org, uei, year] = status, cents, total, len(covered & approved)
+    return result
+
+
+def recipient_year_differences(conn):
+    """Recipient-years where the view and this calculation disagree. A difference from the source's own total is
+    not one of them: `quality_check` counts those, because the source can change between two captures."""
+    sql = {(r["org_id"], r["uei"], r["year"]): (r["status"], int(r["loaded"] * 100), None if r["stated"] is None else int(r["stated"] * 100), r["days_covered"])
+           for r in conn.execute("SELECT * FROM recipient_year_check")}
+    return _unequal(sql, recipient_years(conn))
+
+
 def related(conn):
     """Laws reached only through a related bill: organization, cited bill, related bill, law, and whether the law holds its text."""
     contested = _contested(conn)

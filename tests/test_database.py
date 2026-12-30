@@ -205,7 +205,7 @@ class ReviewTests(DatabaseCase):
     def test_proposals_do_not_count(self):
         with db.connect(self.dsn) as conn:
             pending = {r["identifier"]: r for r in entities.queue(conn)}
-        self.assertEqual(set(pending), {"C99900009", "2077", "TESTUEI00009"})
+        self.assertEqual(set(pending), {"C99900009", "2077", "TESTUEI00009", "TESTUEI00101"})
         self.assertLess(pending["2077"]["score"], 1)
         self.assertEqual(self.one("SELECT count(*) FROM lobbying WHERE client_id='2077'"), 0)
 

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import appropriations, congress, db, entities, fec, ingest, laws, lda, reviewers, spending
+from . import appropriations, congress, db, entities, fec, ingest, laws, lda, recipients, reviewers, spending
 from .journal import Paused, SourceChanged
 from .transport import HttpTransport
 
@@ -83,6 +83,11 @@ def main(argv=None):
     p.add_argument("directory"), p.add_argument("bills", nargs="*")
     p = sub.add_parser("capture-awards", help="every contract action for one approved UEI, at most 92 days at a time")
     p.add_argument("uei"), p.add_argument("start", type=date.fromisoformat), p.add_argument("end", type=date.fromisoformat), p.add_argument("directory")
+    p = sub.add_parser("capture-recipients", help="names and stated parents of given UEIs, or of loaded recipients without any")
+    p.add_argument("directory"), p.add_argument("ueis", nargs="*")
+    p = sub.add_parser("capture-families", help="yearly contract totals of approved recipients and of the recipients under them")
+    p.add_argument("directory"), p.add_argument("ueis", nargs="*", help="approved UEIs or their stated parents")
+    p.add_argument("--year", type=int, action="append", choices=list(recipients.YEARS), help="repeat for several; all years by default")
     p = sub.add_parser("capture-funding", help="federal accounts behind given awards, or behind approved awards without any")
     p.add_argument("directory"), p.add_argument("awards", nargs="*")
     for name in ("capture-awards", "capture-funding"):
@@ -189,6 +194,19 @@ def main(argv=None):
         if args.resumable:
             return _resumable(args, name, lambda capture: spending.capture_window(args.uei, args.start, args.end, HttpTransport(timeout=90), capture))
         _write(spending.capture_window(args.uei, args.start, args.end, HttpTransport()), args.directory, name)
+    elif args.command in ("capture-recipients", "capture-families"):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        with db.connect(read_only=True) as conn:
+            if args.command == "capture-recipients":
+                wanted = args.ueis or recipients.unnamed(conn)
+            else:
+                wanted, refused = recipients.searchable(conn, args.ueis, args.year or recipients.YEARS)
+                if refused:
+                    raise SystemExit(f"Neither approved nor a stated parent of an approved recipient: {', '.join(refused)}")
+        if not wanted:
+            raise SystemExit("No recipients are waiting")
+        run = recipients.capture_profiles if args.command == "capture-recipients" else recipients.capture_families
+        _write(run(wanted, HttpTransport(timeout=90)), args.directory, f"{args.command[8:]}-{stamp}-{len(wanted)}")
     elif args.command == "capture-funding":
         awards = args.awards
         if args.resumable:
@@ -256,6 +274,7 @@ def main(argv=None):
                 accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
                 accounts += reconcile.quarter_differences(conn) + reconcile.related_differences(conn)
                 accounts += reconcile.standing_differences(conn) + reconcile.source_page_differences(conn)
+                accounts += reconcile.family_differences(conn) + reconcile.recipient_year_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
                     return 0
@@ -269,7 +288,9 @@ def main(argv=None):
                 print(entities.propose(conn), "proposals")
             elif args.command == "queue":
                 for r in entities.queue(conn):
-                    print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", r["score"] or "", sep="\t")
+                    print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", "" if r["score"] is None else r["score"],
+                          r["method"] or "", *(f"{k['uei']} in {', '.join(map(str, k['years'])) or 'no stated year'}" for k in (r["features"] or {}).get("links", ())),
+                          *(f"also linked to {o}" for o in (r["features"] or {}).get("also", ())), sep="\t")
             elif args.command == "quarantine":
                 for r in entities.quarantine(conn):
                     print(r["review_id"], r["scheme"], r["identifier"], r["observed_name"] or "(no name)", r["org_id"], r["relation"],

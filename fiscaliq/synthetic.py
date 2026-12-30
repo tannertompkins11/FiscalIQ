@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import usaspending
 from pipeline import ORGS, generate
 
-from . import appropriations, congress, db, entities, fec, ingest, laws, lda, spending
+from . import appropriations, congress, db, entities, fec, ingest, laws, lda, recipients, spending
 
 REVIEWER = "Fictional Reviewer"
 AGENCIES = ["Fictional Department A", "Fictional Department B", "Fictional Department C"]
@@ -129,6 +129,35 @@ def _awards(url, body=None):
                                total_obligation=total + (1_000_000 if n == 2 else 0),
                                recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
     return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False))).encode()
+
+
+def _parent(n):
+    """Fictional families: a unit not yet reviewed, one rejected, and an approved recipient listed under another's parent."""
+    return {101: 1, 102: 1, 8: 7}.get(n)
+
+
+def _named(n):
+    return {101: "MV INSTRUMENTS LLC", 102: "Meridian Valve Works Inc"}.get(n) or (ORGS[n - 1][0] if n <= len(ORGS) else STRAY)
+
+
+def _families(url, body=None):
+    """Recipient search, recipient profiles, and the yearly totals by recipient and for the whole search."""
+    if "filters" not in (body or {}):
+        n = int(body["keyword"][-5:]) if body else int(urlsplit(url).path.split("/")[-2].split("-")[1])
+        if body:
+            return json.dumps(dict(page_metadata=dict(hasNext=False), results=[dict(id=f"sim-{n}-C", uei=uei(n), recipient_level="C", name=_named(n))])).encode()
+        parents = [uei(p) for p in (n, _parent(n)) if p]
+        return json.dumps(dict(uei=uei(n), name=_named(n).upper(), alternate_names=[_named(n).upper() + " DIVISION"], business_types=["category_business"],
+                               parents=[dict(parent_uei=p, parent_name=_named(int(p[-5:])).upper()) for p in parents],
+                               location=dict(address_line1="DISCARDED"))).encode()
+    n, year = int(body["filters"]["recipient_search_text"][0][-5:]), int(body["filters"]["time_period"][0]["start_date"][:4])
+    # One fictional total was revised after the actions were captured, so the check reports a difference.
+    rows = [(k, {101: 40_000_000, 102: 3_000_000}.get(k) or sum(_actions(k, year)) + (250_000 if (k, year) == (6, 2024) else 0))
+            for k in dict.fromkeys((n, 101, 102, 8)) if k == n or _parent(k) == n]
+    if url == recipients.TOTAL:
+        return json.dumps(dict(results=[dict(aggregated_amount=sum(v for _, v in rows), time_period=dict(calendar_year=str(year)))])).encode()
+    return json.dumps(dict(page_metadata=dict(page=1, hasNext=False), results=[
+        dict(recipient_id=f"sim-{k}-C", uei=uei(k), name=_named(k).upper(), amount=v) for k, v in rows])).encode()
 
 
 def _laws(url, body=None):
@@ -358,6 +387,8 @@ def captures():
                 stop = date(year + quarter // 3, (quarter * 3 + 3) % 12 + 1, 1) - timedelta(days=1)
                 yield _mark(spending.capture_window(uei(n), start, stop, _awards))
         yield _mark(spending.capture_funding([f"CONT_AWD_SIM_{n}_{year}" for n in range(1, len(ORGS) + 2)], _awards))
+    yield _mark(recipients.capture_profiles([uei(n) for n in (*range(1, len(ORGS) + 2), 101, 102)], _families))
+    yield _mark(recipients.capture_families([(uei(n), year) for n in range(1, len(ORGS) + 1) for year in (2023, 2024, 2025)], _families))
     for n in range(1, len(ORGS) + 2):
         for cycle in (2024, 2026):
             yield _mark(fec.capture(pac(n), cycle, _fec))
@@ -393,6 +424,8 @@ def seed(dsn=None):
                                 relation=relation, reviewer=REVIEWER, valid_from=date(2023, 1, 1), valid_to=date(2025, 12, 31),
                                 evidence_url="https://example.invalid/synthetic/review",
                                 rationale="Fictional approval for the demo dataset.")
+        entities.decide(conn, scheme="uei", identifier=uei(102), org_id=slug(ORGS[0][0]), decision="rejected", reviewer=REVIEWER,
+                        evidence_url="https://example.invalid/synthetic/review", rationale="Fictional rejection for the demo dataset.")
         entities.propose(conn)
         # The third account stays unreviewed.
         for k in (1, 2):

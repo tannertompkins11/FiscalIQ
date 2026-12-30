@@ -186,3 +186,5 @@ input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px sol
 .case-facts b{display:block;font-size:26px;color:#125e59;font-variant-numeric:tabular-nums}
 .case-facts small{font-weight:600}
 .chains select{max-width:100%}
+
+.family{margin-top:22px}

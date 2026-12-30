@@ -32,6 +32,8 @@ python -m fiscaliq propose
 python -m fiscaliq queue
 python -m fiscaliq approve SCHEME IDENTIFIER ID --relation same_entity --from 2023-01-01 --reviewer "Full Name" --evidence-url https://... --rationale "..."
 python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence   # after approval
+python -m fiscaliq capture-recipients ../private_evidence                          # names and stated parents of loaded recipients
+python -m fiscaliq capture-families ../private_evidence                            # yearly totals of approved recipients and those under them
 python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of laws named by those codes or by cited bills
@@ -52,6 +54,8 @@ python -m fiscaliq capture-funding ../private_evidence AWARD_ID --resumable --bu
 ```
 
 `--budget` is the number of new requests in one session. `--restart` sets an old journal aside and begins again. `capture-awards` takes the same options.
+
+Run `propose` after loading recipients or families. The queue then lists units under an approved parent first. `capture-families` accepts named UEIs only if they are approved or are a stated parent of an approved recipient.
 
 `capture-laws` must also have loaded the enactment of any law used in the appropriation queue.
 
@@ -114,6 +118,10 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Unclear paragraphs are held.** Several amounts, a portion with its own period, advance appropriations, obligation limits and a missing fiscal year each hold the paragraph with a reason and no amount. If no period is stated, the money is treated as available for the act's own fiscal year only.
 
+**A corporate parent is dated evidence, never a decision.** USAspending has three views of a family, and they disagree. A recipient's profile lists every parent it ever had, without dates. The list of a parent's children ignores the year asked for. A spending search by the parent's identifier returns the recipients of one year. Only the last is used as dated evidence; profile parents appear in the queue as "no stated year". A stated parent proposes a mapping, even when the names share nothing, and lists every other organization with a claim. Approval still takes a reviewer. The graph shows a parent only for a year the search covers and only if both recipients are approved.
+
+**A recipient's year is checked against the source's own total.** `recipient_year_check` compares the loaded actions with the total USAspending states for the same recipient and year through another endpoint. The comparison runs only when the whole year was captured and approved. A difference is flagged and does not change a total, because the source can change between two captures. Members without a decision are counted in the panel with their money, without their names.
+
 **Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Migration 0012 rejects new unenrolled decisions. Migration 0013 removes older unauthenticated approvals from every production total. `quarantined_reviews` in `/api/meta` counts those still waiting. Enrolling a person later does not validate what was recorded under their name before.
 
 **A cited bill meets award money only through the enacted law.** `/api/organizations/{id}/chains` joins three things already held to their own rules: a usable lobbying report that cites a bill, Congress.gov's record of that bill becoming law, and award obligations with a reviewed fund-code link to the same law. Reports and money are counted apart and then matched by law, so neither multiplies the other. Every cited bill is counted by outcome, including those that lead nowhere. Reports cover a quarter, so one from the quarter of enactment is placed neither before nor after it. Annual appropriations appear beside the chain and are never attributed to an award.
@@ -148,6 +156,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 | FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Two current reports covering the same day are both excluded. Refunds (line 16) are shown beside the total and never subtracted, because the report does not say which contribution was returned. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
 | USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
+| Recipient families | Contract obligations of one calendar year for actions that match one identifier as recipient or parent. Rows must add up to the total from a second endpoint, within one cent per row, because the source rounds. Families can overlap and are never added. |
 | Fund codes | Obligations per award, account and law, by fiscal period. Account totals under a code are cumulative since enactment, so they have no fiscal year and are never shown under one. |
 | Enacted amounts | The amount one paragraph provides to a whole account. Never added to, or divided by, obligations. |
 | Related bills | Congress.gov often states a higher count than it lists. Both numbers are stored, and `related_lists_short` counts the gaps. A missing relation proves nothing. |
@@ -175,7 +184,10 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - The end check of a resumable capture reads the ends of each list again, not the middle. A change to a middle page that keeps the total goes unseen.
 - The account total stated on an award appears to cover only rows with a fund code. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
 - An award whose recipient does not state that it is an organization is skipped and counted, not loaded. The default `capture-funding` list picks the first 50 awards without funding, so 50 or more such awards would block it. Name awards to go past them.
-- A bill written as "S 2226", without a period, is not recognized in a lobbying report, and nothing counts the miss.
+- A bill written as "S 2226", without a period, is not recognized in a lobbying report. New captures count these as `possible_bill_number_not_read`; the count can include text that is not a bill.
+- That a family search matches the parent recorded on each action is inferred from its results: the members change by year. The source does not document it, and its rows do not repeat the parent.
+- A stated parent can be wrong or out of date. In a live check, units were listed under a company with a different name from their present parent.
+- A recipient that may be a person, or states no organization category, gets no profile. This includes parents that appear only as parents. Their names come from the profiles of their units.
 - The journal's lock on Windows uses a different system call and has not been run there.
 - Cases exist in one browser profile and are not encrypted. Clearing site data deletes them. Two tabs editing at once: the last save wins. Anyone can edit a downloaded report; its digest shows only whether two reports hold the same evidence and notes.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person. Only an enrolled login does.
@@ -275,7 +287,22 @@ Private captures with `--resumable`. Nothing is approved, and neither the awards
 | Identical rows | 14 groups of identical rows. Counting each group once would not close the gap either, and nothing in the source says whether they are repeats or separate entries. |
 | A second large award | 908 rows. The page total equals only the 283 rows with a fund code. The other 625 are older, carry none and hold most of the money. |
 
+## Live check of recipient families, 30 December 2026
+
+Private captures, loaded into a disposable production-kind database. Nothing was approved, so every view stayed empty.
+
+| Check | Result |
+|---|---|
+| Yearly totals | 5 recipients, calendar year 2024, four windows each: 68 actions. All 5 sums equal the total the source states through the other endpoint, to the cent. The sample is small recipients only. |
+| Families | 6 searches of two parents, 2023-2025. All rows add up to the stated total; one differed by a cent of rounding. |
+| Parents over time | One parent had 17, 39 and 9 recipients in the three years. Another, which is the present parent of the same company, had 0, 0 and 4. |
+| List of children | The same 47 recipients for every year asked, with amounts of zero for 2023 and 2024. Not used. |
+| Profiles | 5 loaded with 3 to 5 stated parents each. The sixth, only a parent, stated no category and was left out. |
+| Loading | 44 recipients, all named. Loading everything again changed nothing. |
+
 ## Speed on a large fictional database
+
+After migration 0019, on 30 December, with 20 families of 200 for each of three years added: recipients and families 0.03 s, refreshing 4,374 proposals 1.80 s, `/api/meta` 1.75 s.
 
 `python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container. Both columns were measured on 28 December.
 

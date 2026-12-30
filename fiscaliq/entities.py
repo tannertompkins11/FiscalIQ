@@ -37,30 +37,76 @@ def score(observed, reference, scheme=None):
                                  sequence=round(sequence, 3))
 
 
+def _stated_parents(conn):
+    """{child: {parent: [years]}} as the source states it. A profile gives no year, so its parents add none."""
+    found = {}
+    for r in conn.execute("SELECT uei AS child, parent_uei AS parent FROM recipient_parent"):
+        found.setdefault(r["child"], {}).setdefault(r["parent"], [])
+    for r in conn.execute("""SELECT m.member_uei AS child, f.searched_uei AS parent, f.year FROM recipient_family_member m
+            JOIN recipient_family f USING (family_id) WHERE m.member_uei <> f.searched_uei ORDER BY f.year"""):
+        found.setdefault(r["child"], {}).setdefault(r["parent"], []).append(r["year"])
+    return found
+
+
+def _families(conn):
+    """{(recipient, organization): (method, links)} for recipients whose stated parent or child is approved."""
+    approved = {}
+    for r in conn.execute("SELECT DISTINCT identifier, org_id FROM approved_mapping WHERE scheme='uei'"):
+        approved.setdefault(r["identifier"], set()).add(r["org_id"])
+    found = {}
+    for child, parents in _stated_parents(conn).items():
+        for parent, years in parents.items():
+            for uei, relative, method in ((child, parent, "stated_parent"), (parent, child, "stated_child")):
+                for org in approved.get(relative, ()):
+                    known = found.setdefault((uei, org), (method, []))
+                    if known[0] != method and method == "stated_parent":
+                        known = found[uei, org] = (method, [])  # A stated parent says more than a stated child.
+                    if known[0] == method:
+                        known[1].append(dict(uei=relative, years=years))
+    return found
+
+
 def propose(conn):
-    """Refresh name-based proposals. UEIs carry no name here, so they always need manual lookup."""
+    """Refresh proposals from names and from the parents the source states. Neither approves anything.
+
+    A family link is proposed even when the names share nothing, because subsidiaries often keep their own.
+    `also` lists other organizations with a link to the same recipient: units are sold, and parents change."""
     orgs = {}
     for row in conn.execute("""SELECT id, name AS label FROM organization
             UNION ALL SELECT org_id, alias FROM organization_alias"""):
         orgs.setdefault(row["id"], []).append(row["label"])
-    found = 0
+    alternates = {}
+    for row in conn.execute("SELECT uei, name FROM recipient_alternate_name ORDER BY uei, name"):
+        alternates.setdefault(row["uei"], []).append(row["name"])
+    families = _families(conn)
+    linked = {}
+    for uei, org in families:
+        linked.setdefault(uei, set()).add(org)
+    rows = []
     entities = conn.execute("""SELECT e.scheme, e.identifier, e.name, c.connected_organization
         FROM source_entity e LEFT JOIN fec_committee c ON e.scheme='fec_committee' AND c.committee_id=e.identifier
         WHERE e.name IS NOT NULL""").fetchall()
     conn.execute("DELETE FROM mapping_proposal")
     for e in entities:
+        recipient = e["scheme"] == "uei"
         names = [("reported_name", e["name"])]
         if (e["connected_organization"] or "").strip(" .").upper() not in ("", "NONE", "N/A"):
             names.append(("connected_organization", e["connected_organization"]))
+        if recipient:
+            names += [("alternate_name", n) for n in alternates.get(e["identifier"], ())]
         for org, labels in orgs.items():
             (value, features), method = max((( score(n, label, e["scheme"]), m) for m, n in names for label in labels),
                                             key=lambda x: x[0][0])
-            if value >= THRESHOLD:
-                conn.execute("""INSERT INTO mapping_proposal(scheme, identifier, org_id, score, method, features, observed_name)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                             (e["scheme"], e["identifier"], org, value, method, Jsonb(features), e["name"]))
-                found += 1
-    return found
+            family = families.get((e["identifier"], org)) if recipient else None
+            if family:
+                method, features = family[0], dict(features, links=sorted(family[1], key=lambda k: k["uei"]),
+                                                   also=sorted(linked[e["identifier"]] - {org}))
+            if family or value >= THRESHOLD:
+                rows.append((e["scheme"], e["identifier"], org, value, method, Jsonb(features), e["name"]))
+    with conn.cursor() as cur:
+        cur.executemany("""INSERT INTO mapping_proposal(scheme, identifier, org_id, score, method, features, observed_name)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""", rows)
+    return len(rows)
 
 
 def queue(conn):
@@ -71,7 +117,7 @@ def queue(conn):
           AND NOT EXISTS (SELECT 1 FROM mapping_review r WHERE r.scheme=e.scheme AND r.identifier=e.identifier
                 AND r.decision='rejected' AND r.org_id=p.org_id)
           AND (p.org_id IS NOT NULL OR e.scheme='uei')
-        ORDER BY p.score DESC NULLS LAST, e.scheme, e.identifier""").fetchall()
+        ORDER BY coalesce(p.method='stated_parent', false) DESC, p.score DESC NULLS LAST, e.scheme, e.identifier""").fetchall()
 
 
 def quarantine(conn):

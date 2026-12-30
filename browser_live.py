@@ -21,6 +21,10 @@ with sync_playwright() as p:
     # Program funding stays apart from calendar-year totals, and a capture gap is stated next to the number.
     page.locator(".funding tbody tr").first.wait_for()
     assert "does not say which contract action" in page.locator(".funding").inner_text()
+    # Each recipient is checked against the source's own total. Unreviewed family members are counted, not named.
+    who = page.locator(".recipients")
+    who.get_by_role("table", name="Recipient totals").locator("tbody tr").first.wait_for()
+    assert "can change from year to year" in who.inner_text()
     # A law appears only with a reviewed link, and money without one stays visible.
     page.locator(".laws .pair").first.wait_for()
     assert "does not show why an award was made" in page.locator(".laws").inner_text()
@@ -33,6 +37,10 @@ with sync_playwright() as p:
     page.locator(".rank", has_text="Meridian Vale").click()
     page.get_by_label("Calendar year").select_option("2024")
     page.locator(".laws tbody tr", has_text="Simulated Appropriations Act").wait_for()
+    who.get_by_text("Matches the source total").wait_for()
+    assert "Awaiting a decision, not counted · 1" in who.inner_text() and "INSTRUMENTS" not in who.inner_text().upper()
+    if SHOTS:
+        who.screenshot(path=f"{SHOTS}/recipients.png")
     # Enacted amounts are shown for the whole account and never attributed to an award.
     page.locator(".laws tbody tr", has_text="118 STAT. 9001").wait_for()
     assert "none of this money is attributed to an award" in page.locator(".laws").inner_text()

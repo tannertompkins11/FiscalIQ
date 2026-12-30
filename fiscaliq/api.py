@@ -42,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.7.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.8.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -436,6 +436,40 @@ def coverage(conn: Conn, org_id: str):
     if not result:
         raise HTTPException(404, "Unknown organization")
     return result
+
+
+FAMILY_NOTICE = ("The parent is the one recorded on each contract action, so it can change from year to year. It does not show who owns a "
+                 "recipient today. Recipients awaiting a decision are counted here without their names and are in no other total.")
+
+
+@app.get("/api/organizations/{org_id}/recipients")
+def recipients(conn: Conn, org_id: str, year: Year):
+    """Approved contract recipients, checked against the yearly total the source states, and the families they lead.
+
+    `families` has one entry per approved recipient searched as a parent. Entries can overlap, because an action
+    can match one search by its recipient and another by its parent. Never add them together."""
+    if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
+        raise HTTPException(404, "Unknown organization")
+    params = dict(org=org_id, year=year)
+    checked = rows(conn, """SELECT c.uei, coalesce(e.name, c.uei) AS name,
+          (SELECT array_agg(DISTINCT m.relation ORDER BY m.relation) FROM approved_mapping m WHERE m.org_id=c.org_id AND m.scheme='uei' AND m.identifier=c.uei
+            AND m.period && daterange(make_date(c.year, 1, 1), make_date(c.year + 1, 1, 1))) AS relations,
+          c.status, c.actions, c.loaded, c.stated, c.loaded - c.stated AS difference, c.days, c.days_covered,
+          p.public_url, p.request, p.retrieved_at, p.payload_sha256
+        FROM recipient_year_check c LEFT JOIN source_entity e ON e.scheme='uei' AND e.identifier=c.uei LEFT JOIN provenance p ON p.id=c.evidence
+        WHERE c.org_id=%(org)s AND c.year=%(year)s ORDER BY c.loaded DESC, c.uei""", params)
+    standings = rows(conn, """SELECT searched_uei, standing, count(*) AS recipients, sum(obligation) AS obligation FROM family_standing
+        WHERE org_id=%(org)s AND year=%(year)s GROUP BY 1, 2 ORDER BY 1, 2""", params)
+    found = rows(conn, """SELECT f.searched_uei, coalesce(e.name, f.searched_uei) AS name, f.stated_total, f.unidentified, f.source_rows,
+          (SELECT count(*) FROM recipient_family_member m WHERE m.family_id=f.family_id) AS members,
+          p.public_url, p.request, p.retrieved_at, p.payload_sha256
+        FROM recipient_family f JOIN provenance p ON p.id=f.evidence LEFT JOIN source_entity e ON e.scheme='uei' AND e.identifier=f.searched_uei
+        WHERE f.year=%(year)s AND NOT EXISTS (SELECT 1 FROM contested_record x WHERE x.evidence=f.evidence)
+          AND EXISTS (SELECT 1 FROM approved_mapping a WHERE a.scheme='uei' AND a.identifier=f.searched_uei AND a.org_id=%(org)s
+            AND a.period && daterange(make_date(f.year, 1, 1), make_date(f.year + 1, 1, 1)))
+        ORDER BY f.stated_total DESC, f.searched_uei""", params)
+    return dict(year=year, notice=FAMILY_NOTICE, recipients=checked, families=[
+        dict(f, standings=[{k: v for k, v in s.items() if k != "searched_uei"} for s in standings if s["searched_uei"] == f["searched_uei"]]) for f in found])
 
 
 # Undated relationships (bill referrals) always apply; mappings apply when their period meets the year.

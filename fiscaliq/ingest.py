@@ -238,11 +238,24 @@ def _write(conn, kind, native, record, evidence):
                 cur.executemany(sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
                     sql.Identifier(child), sql.SQL(",").join(map(sql.Identifier, entries[0])),
                     sql.SQL(",").join(sql.Placeholder() * len(entries[0]))), [list(row.values()) for row in entries])
-    entity = {"award_action": ("uei", values.get("recipient_uei"), None),
-              "award_window": ("uei", values.get("recipient_uei"), None),
-              "lda_filing": ("lda_client", values.get("client_id"), name),
-              "fec_committee": ("fec_committee", native, values.get("name"))}.get(kind)
-    if entity:
+    for scheme, identifier, name, lead in _entities(kind, native, values, name, record):
+        # A source without a name never erases one, and a name seen in passing only fills a gap.
         conn.execute("""INSERT INTO source_entity(scheme, identifier, name, evidence) VALUES (%s,%s,%s,%s)
             ON CONFLICT (scheme, identifier) DO UPDATE SET name=excluded.name, evidence=excluded.evidence
-            WHERE source_entity.name IS DISTINCT FROM excluded.name""", (*entity, evidence))
+            WHERE excluded.name IS NOT NULL AND source_entity.name IS DISTINCT FROM excluded.name
+              AND (%s OR source_entity.name IS NULL)""", (scheme, identifier, name, evidence, lead))
+
+
+def _entities(kind, native, values, name, record):
+    """(scheme, identifier, name, whether this record decides the name) for each entity a record mentions."""
+    if kind in ("award_action", "award_window"):
+        return [("uei", values["recipient_uei"], None, True)]
+    if kind == "lda_filing":
+        return [("lda_client", values["client_id"], name, True)]
+    if kind == "fec_committee":
+        return [("fec_committee", native, values["name"], True)]
+    if kind == "recipient_profile":
+        return [("uei", native, record.name, True), *(("uei", p.parent_uei, p.parent_name, False) for p in record.parents)]
+    if kind == "recipient_family":
+        return [("uei", record.searched_uei, None, True), *(("uei", m.member_uei, m.name, False) for m in record.members)]
+    return []
