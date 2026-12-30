@@ -6,7 +6,7 @@ Select a calendar year, sector and financial measure. Choose an organization to 
 
 ## Database and API
 
-With PostgreSQL, the same interface runs on a FastAPI backend. It adds source records, revision history and a clickable graph in which every line opens the records behind it. The demo database is fictional and is loaded through the real connectors. See [backend guide](docs/BACKEND.md) for setup, decisions and limits.
+With PostgreSQL, the same interface runs on a FastAPI backend. It adds source records, revision history and a clickable graph in which every line opens the records behind it. The demo database is fictional and is loaded through the real connectors. The **Contract recipients** panel checks each recipient against the total USAspending states and shows how much of its corporate family was reviewed. The **Investigations** tab saves evidence into cases, compares it and downloads reports with sources and hashes. Cases stay in your browser. See [backend guide](docs/BACKEND.md) for setup, decisions and limits.
 
 ## Developer workflow
 

@@ -12,7 +12,7 @@ from uuid import uuid4
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-from fiscaliq import api, appropriations, db, ingest, laws, reconcile, synthetic
+from fiscaliq import api, appropriations, db, entities, ingest, laws, reconcile, synthetic
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 32_000
 ORGS, PER_AWARD, ACCOUNTS, PARAGRAPHS = 20, 8, 400, 1500
@@ -47,6 +47,14 @@ def fill(conn):
         SELECT 'CONT_AWD_BULK_'||i, '900-'||to_char(i%%%s,'FM0000'), 'Bulk Account '||i%%%s, 2024, 9+j%%4, 100, CASE WHEN j<2 THEN 'XA' ELSE 'Q' END
         FROM generate_series(0, %s-1) i, generate_series(0, 3) j""", (ACCOUNTS, ACCOUNTS, awards))
     conn.execute("INSERT INTO award_fund_code SELECT 'CONT_AWD_BULK_'||i, c, 200 FROM generate_series(0, %s-1) i, unnest(ARRAY['XA','Q']) c", (awards,))
+    # Every bulk recipient leads a family of 200 for three years, most of it unreviewed.
+    provenance("recipient_family", [f"BULKUEI{i:05}:{y}" for i in range(ORGS) for y in (2023, 2024, 2025)])
+    conn.execute("""INSERT INTO recipient_family SELECT p.native_id, split_part(p.native_id, ':', 1), split_part(p.native_id, ':', 2)::int, 200, 20000, 0, p.id
+        FROM provenance p WHERE p.record_type='recipient_family' AND p.native_id LIKE 'BULK%%'""")
+    conn.execute("""INSERT INTO recipient_family_member SELECT f.family_id, CASE WHEN i=0 THEN f.searched_uei ELSE 'BULKU'||substr(f.searched_uei, 11)||to_char(i, 'FM00000') END,
+        'Bulk Unit '||i, 100 FROM recipient_family f, generate_series(0, 199) i WHERE f.family_id LIKE 'BULK%%'""")
+    conn.execute("""INSERT INTO source_entity SELECT 'uei', member_uei, min(m.name), min(f.evidence) FROM recipient_family_member m JOIN recipient_family f USING (family_id)
+        WHERE member_uei LIKE 'BULKU%%' GROUP BY 2 ON CONFLICT (scheme, identifier) DO NOTHING""")
 
 
 def refresh(when, wording):
@@ -118,16 +126,25 @@ def main():
         timed("organizations", ask(api.organizations, year=2024, sector=None))
         for label, call in (("funding", api.funding), ("laws", api.laws), ("appropriations", api.appropriations)):
             timed(label, ask(call, org_id="bulk-1", fiscal_year=2024))
+        timed("recipients and families", ask(api.recipients, org_id="bulk-1", year=2024))
+        with db.connect(dsn) as conn:
+            print("   ", timed("refresh proposals", lambda: entities.propose(conn)), "proposals")
         timed("cited bills to awards", ask(api.chains, org_id="meridian-vale", fiscal_year=2024))
         timed("  one law in detail", ask(api.chain, org_id="meridian-vale", law_id="118-9901", limit=100))
         quarter = dict(org_id="bulk-1", law_id="118-9901", quarter=date(2024, 4, 1), limit=50, offset=0, version=None)
         for show in ("counted", "held"):
             page = timed(f"  lines behind one quarter, {show}", ask(api.chain_lines, **quarter, show=show))
             print(f"    {page['total']['lines']} lines")
+        found = timed("evidence search, one organization", ask(api.items, org_id="bulk-1", limit=50))
+        print(f"    {found['total']} items")
+        timed("  same, filtered by words", ask(api.items, org_id="bulk-1", text="Bulk Account 21", limit=50))
+        timed("recheck 50 saved items", ask(api.items_again, ref=[i["ref"] for i in found["items"]]))
         with db.connect(dsn) as conn:
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
                   len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))),
-                  len(timed("  reconcile quarters", lambda: reconcile.quarter_differences(conn))))
+                  len(timed("  reconcile quarters", lambda: reconcile.quarter_differences(conn))),
+                  len(timed("  reconcile families", lambda: reconcile.family_differences(conn))),
+                  len(timed("  reconcile recipient years", lambda: reconcile.recipient_year_differences(conn))))
     finally:
         with psycopg.connect(admin, autocommit=True) as conn:
             conn.execute(f"DROP DATABASE {name} WITH (FORCE)")

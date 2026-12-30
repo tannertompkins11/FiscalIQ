@@ -9,11 +9,13 @@
     "filings_before": 0,
     "filings_same_quarter": 1,
     "filings_after": 3,
+    "stated_filings": 0,
     "inferred_filings": 4,
     "ambiguous_filings": 0,
     "first_quarter_end": "2023-06-30",
     "last_quarter_end": "2024-12-31",
-    "public_url": "https://example.invalid/synthetic/api.congress.gov/v3/law/118/pub/9901?format=json"
+    "public_url": "https://example.invalid/synthetic/api.congress.gov/v3/law/118/pub/9901?format=json",
+    "doubtful_left_out": 0
   },
   "timeline": [
     {
@@ -71,6 +73,7 @@
       "quarter_end": "2023-06-30",
       "citation": "S. 99001",
       "congress_stated": false,
+      "standing": "assumed",
       "timing": "same_quarter",
       "doubts": null,
       "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2023&page_size=25&page=1"
@@ -80,6 +83,7 @@
       "quarter_end": "2023-12-31",
       "citation": "S. 99001",
       "congress_stated": false,
+      "standing": "assumed",
       "timing": "after",
       "doubts": null,
       "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2023&page_size=25&page=1"
@@ -89,6 +93,7 @@
       "quarter_end": "2024-06-30",
       "citation": "S. 99001",
       "congress_stated": false,
+      "standing": "assumed",
       "timing": "after",
       "doubts": null,
       "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2024&page_size=25&page=1"
@@ -98,6 +103,7 @@
       "quarter_end": "2024-12-31",
       "citation": "S. 99001",
       "congress_stated": false,
+      "standing": "assumed",
       "timing": "after",
       "doubts": null,
       "public_url": "https://example.invalid/synthetic/lda.gov/api/v1/filings/?client_name=Meridian+Vale&filing_year=2024&page_size=25&page=1"
@@ -187,7 +193,7 @@
     "2023-01-01": {
       "held": {
         "quarter_start": "2023-01-01",
-        "version": "a08316b6cc5b4441a6a72dc30ed6886db89495e78cc7aabb88d746933ae87435",
+        "version": "26aff0c75afc4645097e908a022aacd61dea97495339f7df3303f30463b62c0f",
         "show": "held",
         "offset": 0,
         "limit": 25,
@@ -197,15 +203,19 @@
           "source_rows": 1,
           "obligation": "291900000.00",
           "increases": "291900000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 0,
           "awards": 0,
-          "source_rows": 0,
+          "source_rows": null,
           "obligation": null,
           "increases": null,
-          "decreases": null
+          "decreases": null,
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [
           {
@@ -215,6 +225,8 @@
             "obligation": "291900000.00",
             "increases": "291900000.00",
             "decreases": "0.00",
+            "unrecorded_lines": 0,
+            "recorded": null,
             "standing": "outside_period"
           }
         ],
@@ -231,8 +243,30 @@
             "period_end": "2023-02-28",
             "standing": "outside_period",
             "obligation": "291900000.00",
+            "line_key": "e12980e98aedbfa52455512cc5cd93f5",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "291900000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  1
+                ],
+                "obligation": "291900000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2023"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "291900000.00",
             "award_account_obligation": "417000000.00",
@@ -246,7 +280,7 @@
     "2023-04-01": {
       "counted": {
         "quarter_start": "2023-04-01",
-        "version": "a6ec3e52a3cd90b04d52fc817a899d286c4f4f88e2aa289e3d10e0e26eae2412",
+        "version": "ea6041fe23b066e23dbb369502e7cceca4eb58d404d2ac9bf1fc13db0ea11373",
         "show": "counted",
         "offset": 0,
         "limit": 25,
@@ -256,7 +290,9 @@
           "source_rows": 1,
           "obligation": "208500000.00",
           "increases": "208500000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 1,
@@ -264,7 +300,9 @@
           "source_rows": 1,
           "obligation": "208500000.00",
           "increases": "208500000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [],
         "lines": [
@@ -280,8 +318,30 @@
             "period_end": "2023-06-30",
             "standing": "linked",
             "obligation": "208500000.00",
+            "line_key": "e326165a0c6da31fa0a4d8de1c41331d",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "208500000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  2
+                ],
+                "obligation": "208500000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2023"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "208500000.00",
             "award_account_obligation": "417000000.00",
@@ -295,7 +355,7 @@
     "2024-01-01": {
       "counted": {
         "quarter_start": "2024-01-01",
-        "version": "b36279614c30dc2ddbdf0ca95f8949ad611ae3f7ffd9bc9f488cdf40c28475ed",
+        "version": "11539639970ceccaf30e8835439eb6be45e1f83efcf265176524126ca516b3d7",
         "show": "counted",
         "offset": 0,
         "limit": 25,
@@ -305,7 +365,9 @@
           "source_rows": 1,
           "obligation": "315000000.00",
           "increases": "315000000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 1,
@@ -313,7 +375,9 @@
           "source_rows": 1,
           "obligation": "315000000.00",
           "increases": "315000000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [],
         "lines": [
@@ -329,8 +393,30 @@
             "period_end": "2024-02-29",
             "standing": "linked",
             "obligation": "315000000.00",
+            "line_key": "2ef483fde6bcc14b43a26f4dc6d2a01a",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "315000000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  1
+                ],
+                "obligation": "315000000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2024"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "315000000.00",
             "award_account_obligation": "450000000.00",
@@ -344,7 +430,7 @@
     "2024-04-01": {
       "counted": {
         "quarter_start": "2024-04-01",
-        "version": "c32afe484c10a5fa7ec0e74bed4be8823dce1002e0b607d3715d4efefe93b60d",
+        "version": "db54d2ace75254cee309ef09c1f1b4232f0ad17ed988fc6d95f9c40a8b6984d8",
         "show": "counted",
         "offset": 0,
         "limit": 25,
@@ -354,7 +440,9 @@
           "source_rows": 1,
           "obligation": "225000000.00",
           "increases": "225000000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 1,
@@ -362,7 +450,9 @@
           "source_rows": 1,
           "obligation": "225000000.00",
           "increases": "225000000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [],
         "lines": [
@@ -378,8 +468,30 @@
             "period_end": "2024-06-30",
             "standing": "linked",
             "obligation": "225000000.00",
+            "line_key": "03b3fd238e57125ce435db44f4d8ced6",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "225000000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  2
+                ],
+                "obligation": "225000000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2024"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "225000000.00",
             "award_account_obligation": "450000000.00",
@@ -393,7 +505,7 @@
     "2025-01-01": {
       "counted": {
         "quarter_start": "2025-01-01",
-        "version": "322f67119befd9682ed6219cd495e518a8c8972995afefae087bfabf6b8fed35",
+        "version": "48dfd2759e799e9b6782cfba9f9660d97fa8feb94daa6fe016aebb41dfb06c94",
         "show": "counted",
         "offset": 0,
         "limit": 25,
@@ -403,7 +515,9 @@
           "source_rows": 1,
           "obligation": "338100000.00",
           "increases": "338100000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 1,
@@ -411,7 +525,9 @@
           "source_rows": 1,
           "obligation": "338100000.00",
           "increases": "338100000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [],
         "lines": [
@@ -427,8 +543,30 @@
             "period_end": "2025-02-28",
             "standing": "linked",
             "obligation": "338100000.00",
+            "line_key": "8f191b2848362f5c5fd26602e248d58b",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "338100000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  1
+                ],
+                "obligation": "338100000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2025"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "338100000.00",
             "award_account_obligation": "483000000.00",
@@ -442,7 +580,7 @@
     "2025-04-01": {
       "counted": {
         "quarter_start": "2025-04-01",
-        "version": "c44fdd3ae0824f1fc5fdff7e49f564472c691ec3c768e500b43899d2d59ab81f",
+        "version": "1b280dfdaf7398b82338e1ca7aba83e16e92d9617884ae5f826621ec19dbfca8",
         "show": "counted",
         "offset": 0,
         "limit": 25,
@@ -452,7 +590,9 @@
           "source_rows": 1,
           "obligation": "241500000.00",
           "increases": "241500000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "counted": {
           "lines": 1,
@@ -460,7 +600,9 @@
           "source_rows": 1,
           "obligation": "241500000.00",
           "increases": "241500000.00",
-          "decreases": "0.00"
+          "decreases": "0.00",
+          "unrecorded_lines": 0,
+          "recorded": null
         },
         "held": [],
         "lines": [
@@ -476,8 +618,30 @@
             "period_end": "2025-06-30",
             "standing": "linked",
             "obligation": "241500000.00",
+            "line_key": "6335b013967e08fc441e6cefda5e78f7",
             "source_rows": 1,
             "source_reductions": "0.00",
+            "source_increases": "241500000.00",
+            "reversals_known": true,
+            "pages": [
+              {
+                "positions": [
+                  2
+                ],
+                "obligation": "241500000.00",
+                "reductions": "0.00",
+                "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
+                "request": {
+                  "page": 1,
+                  "sort": "reporting_fiscal_date",
+                  "limit": 100,
+                  "order": "asc",
+                  "award_id": "CONT_AWD_SIM_1_2025"
+                },
+                "page": 1,
+                "rows": 1
+              }
+            ],
             "position": 1,
             "running": "241500000.00",
             "award_account_obligation": "483000000.00",

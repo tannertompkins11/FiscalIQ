@@ -16,6 +16,8 @@ BILL = re.compile(r"""(?<![\w.&-])(?P<cite>
     (?P<s>S\.\s?|S)(?P<n3>\d{1,5})
     )(?!\w|[.,]+\d)
     (?P<cong>[\s,(]+(?P<congress>1\d\d)(?:th|st|nd|rd)\b(?=\s+Congress\b|\s*\)))?""", re.X | re.I)
+# "S 2226", without a period, is too often something else to be read as a bill. It is counted, so the miss is visible.
+UNREAD = re.compile(r"(?<![\w.&-])S\s\d{1,5}(?!\w|[.,]+\d)")
 CONGRESS = re.compile(r"\b(1\d\d)(?:th|st|nd|rd)\b(?=\s+Cong|\s*\))", re.I)
 
 
@@ -102,6 +104,9 @@ def capture(client_name, year, transport):
                 out.skip(reason)
             else:
                 out.add("lda_filing", fields["filing_uuid"], page, fields)
+                for activity in row["lobbying_activities"] or []:
+                    for _ in UNREAD.findall(activity["description"] or ""):
+                        out.skip("possible_bill_number_not_read")
         if body["next"] is None:
             require(seen == count, "Incomplete result set")
             return out.result()

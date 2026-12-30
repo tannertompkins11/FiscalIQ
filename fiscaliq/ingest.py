@@ -7,9 +7,10 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import db, spending
-from .records import CHILDREN, SOURCE_ORDER, TYPES, revision
+from .records import CHILDREN, SOURCE_ORDER, TYPES, LineSource, revision
 from .transport import require
 
+FUNDING_PATH = "/api/v2/awards/funding/"
 COUNTS = {"inserted": 0, "revised": 0, "unchanged": 0, "stale": 0, "conflict": 0}
 
 
@@ -48,13 +49,38 @@ def _validate(capture):
         if identity in batch:
             require(batch[identity]["revision"] == digest, "Conflicting revisions in one batch")
             continue
-        batch[identity] = dict(type=item["type"], source=source, native_id=item["native_id"],
+        batch[identity] = dict(type=item["type"], source=source, native_id=item["native_id"], line_sources=_line_sources(capture, item, record),
                                record=record, revision=digest, page=page, when=when, version=version)
     windows = [b for b in batch.values() if b["type"] == "award_window"]
     if windows:
         require(len(windows) == 1 and len(batch) == len(capture["records"]), "Expected one complete listing")
         _check_window(capture, windows[0], [b for b in batch.values() if b["type"] == "award_action"])
     return sorted(batch.values(), key=lambda b: TYPES[b["type"]][4])
+
+
+def _line_sources(capture, item, record):
+    """The source pages behind each funding line, or None in a capture made before they were kept.
+
+    Every line must equal the sum of its rows page by page, and no source row may serve twice."""
+    if item.get("line_sources") is None:
+        return None
+    require(item["type"] == "award_funding" and len(item["line_sources"]) == len(record.lines), "Source pages do not match the lines")
+    found, used = [], set()
+    for line, parts in zip(record.lines, item["line_sources"]):
+        parts = [LineSource.model_validate(p) for p in parts]
+        require(len({p.page for p in parts}) == len(parts), "Repeated source page")
+        require((sum(len(p.positions) for p in parts), sum(p.obligation for p in parts), sum(p.reductions for p in parts))
+                == (line.source_rows, line.obligation, line.source_reductions), "Source pages do not add up to the line")
+        for part in parts:
+            require(part.page < len(capture["pages"]), "Missing page")
+            page = capture["pages"][part.page]
+            require(page["public_url"].endswith(FUNDING_PATH) and (page.get("request") or {}).get("award_id") == record.award_id,
+                    "Source page belongs to another request")
+            rows = {(part.page, n) for n in part.positions}
+            require(not rows & used, "One source row used twice")
+            used |= rows
+        found.append([(p, capture["pages"][p.page]) for p in parts])
+    return found
 
 
 def _check_window(capture, item, actions):
@@ -141,6 +167,7 @@ def _apply(conn, run, item):
                               request=Jsonb(item["page"]["request"]) if item["page"].get("request") else None,
                               projection=Jsonb(item["record"].model_dump(mode="json")))).fetchone()
     observed = row["id"]
+    _write_sources(conn, run, observed, item["line_sources"])
     if current and current["id"] == observed:
         return "unchanged"
     field = SOURCE_ORDER.get(kind)
@@ -154,6 +181,23 @@ def _apply(conn, run, item):
     if outcome in ("inserted", "revised"):
         _write(conn, kind, native, item["record"], observed)
     return outcome
+
+
+def _write_sources(conn, run, evidence, lines):
+    """Keep the pages first seen for this revision. Seeing the same content again adds nothing new, but it
+    can supply pages for a revision captured before they were kept."""
+    if not lines or conn.execute("SELECT 1 FROM funding_line_source WHERE evidence=%s LIMIT 1", (evidence,)).fetchone():
+        return
+    pages, parts = {}, []
+    for number, line in enumerate(lines, 1):
+        for part, page in line:
+            if part.page not in pages:
+                pages[part.page] = conn.execute("""INSERT INTO source_page(run_id, public_url, request, retrieved_at, payload_sha256)
+                    VALUES (%s,%s,%s,%s,%s) RETURNING id""", (run, page["public_url"], Jsonb(page["request"]), page["retrieved_at"],
+                                                              page["payload_sha256"])).fetchone()["id"]
+            parts.append((evidence, number, pages[part.page], part.positions, part.obligation, part.reductions))
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO funding_line_source VALUES (%s,%s,%s,%s,%s,%s)", parts)
 
 
 def _order(item, current, ahead):
@@ -186,16 +230,32 @@ def _write(conn, kind, native, record, evidence):
     for field, (child, shape) in children.items():
         conn.execute(sql.SQL("DELETE FROM {} WHERE {}=%s").format(
             sql.Identifier(child), sql.Identifier(key)), (native,))
-        for entry in getattr(record, field):
-            row = {key: native, **shape(entry)}
-            conn.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
-                sql.Identifier(child), sql.SQL(",").join(map(sql.Identifier, row)),
-                sql.SQL(",").join(sql.Placeholder() * len(row))), list(row.values()))
-    entity = {"award_action": ("uei", values.get("recipient_uei"), None),
-              "award_window": ("uei", values.get("recipient_uei"), None),
-              "lda_filing": ("lda_client", values.get("client_id"), name),
-              "fec_committee": ("fec_committee", native, values.get("name"))}.get(kind)
-    if entity:
+        entries = [{key: native, **shape(entry)} for entry in getattr(record, field)]
+        if child == "award_funding_line":
+            entries = [dict(row, line_no=n) for n, row in enumerate(entries, 1)]  # Ties the line to its source pages.
+        if entries:
+            with conn.cursor() as cur:
+                cur.executemany(sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+                    sql.Identifier(child), sql.SQL(",").join(map(sql.Identifier, entries[0])),
+                    sql.SQL(",").join(sql.Placeholder() * len(entries[0]))), [list(row.values()) for row in entries])
+    for scheme, identifier, name, lead in _entities(kind, native, values, name, record):
+        # A source without a name never erases one, and a name seen in passing only fills a gap.
         conn.execute("""INSERT INTO source_entity(scheme, identifier, name, evidence) VALUES (%s,%s,%s,%s)
             ON CONFLICT (scheme, identifier) DO UPDATE SET name=excluded.name, evidence=excluded.evidence
-            WHERE source_entity.name IS DISTINCT FROM excluded.name""", (*entity, evidence))
+            WHERE excluded.name IS NOT NULL AND source_entity.name IS DISTINCT FROM excluded.name
+              AND (%s OR source_entity.name IS NULL)""", (scheme, identifier, name, evidence, lead))
+
+
+def _entities(kind, native, values, name, record):
+    """(scheme, identifier, name, whether this record decides the name) for each entity a record mentions."""
+    if kind in ("award_action", "award_window"):
+        return [("uei", values["recipient_uei"], None, True)]
+    if kind == "lda_filing":
+        return [("lda_client", values["client_id"], name, True)]
+    if kind == "fec_committee":
+        return [("fec_committee", native, values["name"], True)]
+    if kind == "recipient_profile":
+        return [("uei", native, record.name, True), *(("uei", p.parent_uei, None, False) for p in record.parents)]
+    if kind == "recipient_family":
+        return [("uei", record.searched_uei, None, True), *(("uei", m.member_uei, None, False) for m in record.members)]
+    return []

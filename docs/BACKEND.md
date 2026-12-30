@@ -15,7 +15,7 @@ python -m fiscaliq serve        # http://127.0.0.1:8000, API docs at /docs
 
 PowerShell uses `$env:FISCALIQ_DATABASE_URL = "..."`. Opening index.html directly still shows the offline fixture.
 
-Tests: set `FISCALIQ_TEST_ADMIN_URL` to a role that may create databases, then run `python -m unittest -v`. Without it, database tests are skipped, so check the skip count. `browser_live.py` checks the running dashboard. Set `CHROMIUM_PATH` to use an installed browser.
+Tests: set `FISCALIQ_TEST_ADMIN_URL` to a role that may create databases, then run `python -m unittest -v`. Without it, database tests are skipped, so check the skip count. `npm run test:cases` tests the case logic. `browser_live.py` and `browser_cases.py` check the running dashboard. Set `CHROMIUM_PATH` to use an installed browser.
 
 ## Real records
 
@@ -32,6 +32,8 @@ python -m fiscaliq propose
 python -m fiscaliq queue
 python -m fiscaliq approve SCHEME IDENTIFIER ID --relation same_entity --from 2023-01-01 --reviewer "Full Name" --evidence-url https://... --rationale "..."
 python -m fiscaliq capture-awards UEI 2024-01-01 2024-03-31 ../private_evidence   # after approval
+python -m fiscaliq capture-recipients ../private_evidence                          # names and stated parents of loaded recipients
+python -m fiscaliq capture-families ../private_evidence                            # yearly totals of approved recipients and those under them
 python -m fiscaliq capture-funding ../private_evidence                             # approved awards without funding
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of laws named by those codes or by cited bills
@@ -44,6 +46,16 @@ python -m fiscaliq appropriation-queue                                          
 python -m fiscaliq approve-appropriation LAW KEY TREASURY_ACCOUNT --source-event EVENT --crosswalk-url URL --crosswalk-locator "Page" --reviewer "Full Name" --rationale "..."
 python -m fiscaliq reconcile
 ```
+
+Awards with more than 10 funding pages, or recipient windows that are too large, need several sessions:
+
+```sh
+python -m fiscaliq capture-funding ../private_evidence AWARD_ID --resumable --budget 60   # exit code 3 means paused; run it again to go on
+```
+
+`--budget` is the number of new requests in one session. `--restart` sets an old journal aside and begins again. `capture-awards` takes the same options.
+
+Run `propose` after loading recipients or families. The queue then lists units under an approved parent first. `capture-families` accepts named UEIs only if they are approved or are a stated parent of an approved recipient.
 
 `capture-laws` must also have loaded the enactment of any law used in the appropriation queue.
 
@@ -106,17 +118,31 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Unclear paragraphs are held.** Several amounts, a portion with its own period, advance appropriations, obligation limits and a missing fiscal year each hold the paragraph with a reason and no amount. If no period is stated, the money is treated as available for the act's own fiscal year only.
 
+**Search membership is inferred evidence.** A profile can list undated parents. A calendar-year search records which recipients came back for a specific identifier. The graph keeps the legacy edge key `stated_parent` but labels it inferred, with no dollar value. Both endpoints need full-year approval, each for a single organization. Cross-organization matches can still be investigated. They never move amounts between organizations or establish ownership.
+
+**A recipient's year is checked against the source's own total.** `recipient_year_check` compares the loaded actions with the total USAspending states for the same recipient and year through another endpoint. The comparison runs only when the whole year was captured and approved. A difference is flagged and does not change a total, because the source can change between two captures. A populated search missing the searched recipient provides no comparable total. Only an empty search with a zero control total supplies zero by absence.
+
+**Recipient API change** (0.9.0). Family results require full-year approval of the search identifier. Only the counted group shows money. Other groups retain counts and return null for obligation. Family totals and unidentified amounts are omitted to prevent reconstruction by subtraction. `has_unidentified` means a nonzero unidentified balance. Partial-year approvals still show loaded actions within approved dates, but the annual source amount and difference are null. A difference is also null for incomplete windows.
+
 **Reviewer identity is the database login.** PostgreSQL authenticates the login, and a trigger stamps it on each decision. Nobody else can use an enrolled name, and an enrolled login cannot sign for another person. Reviewers can add decisions and read. They cannot load records. Owner and administrator logins cannot be enrolled. Migration 0012 rejects new unenrolled decisions. Migration 0013 removes older unauthenticated approvals from every production total. `quarantined_reviews` in `/api/meta` counts those still waiting. Enrolling a person later does not validate what was recorded under their name before.
 
 **A cited bill meets award money only through the enacted law.** `/api/organizations/{id}/chains` joins three things already held to their own rules: a usable lobbying report that cites a bill, Congress.gov's record of that bill becoming law, and award obligations with a reviewed fund-code link to the same law. Reports and money are counted apart and then matched by law, so neither multiplies the other. Every cited bill is counted by outcome, including those that lead nowhere. Reports cover a quarter, so one from the quarter of enactment is placed neither before nor after it. Annual appropriations appear beside the chain and are never attributed to an award.
 
 **Every quarterly law total opens into the lines behind it.** `/api/organizations/{id}/chains/{law}/lines?quarter=2024-04-01` pages through the award funding lines, each with its award, account, reviewed law text, source and running total. The last running total equals the quarter. The response carries a `version`. Send it with the next page, and if any line changed in between, the answer is 409 instead of pages that do not add up. `show=held` lists the lines left out, with one reason each: withdrawn award, unreconciled award, contested source, unreviewed link and so on. A code that names several laws puts its line under each, so never add held amounts across laws.
 
-**A net line says what is inside it.** The connector adds source rows that agree on everything but the amount. Since migration 0016 it also stores how many rows went in and the sum of the negative ones, so a reversal is not hidden by netting. Older captures show null. Capture them again to fill it in.
+**A net line says what is inside it, or that this is unknown.** The connector adds source rows that agree on everything but the amount. It also stores how many rows went in and the sum of the negative ones, so a reversal is not hidden by netting. Older captures lack this. Since migration 0018 they read "Not recorded" everywhere, and a total that includes one has null increases and reductions, with the recorded part beside it. The record model and a database constraint both reject metadata that cannot fit the net amount: one value without the other, one row that is both an increase and a reduction, or reductions that would need negative increases. Migration 0017 stops an upgrade if a stored value breaks this. Correct it from evidence first.
+
+**Every line names the responses it was added up from.** `source_page` holds each response's address, request body, retrieval time and hash. `funding_line_source` holds, for each accepted revision and line, the page, the row positions on it, and their net and reductions. The loader refuses a capture whose parts do not add up to the line, or that uses one row twice. `reconcile` repeats that sum from the tables. Both tables are append-only. A repeat capture with the same amounts adds missing pages without a new revision.
+
+**A capture too large for one session is replayed, not patched.** `--resumable` saves each accepted response in a private journal, cut down to the fields the connector uses. The next session runs the whole connector again from the start over the saved responses, so every check covers old and new pages alike. Entries are hash-chained, so an edited or reordered journal is refused; a half-written last line is dropped. On resuming, the last saved response is fetched again and must be the same. At the end, so must every single response and the first and last page of every list. These requests count against the budget and are saved as they pass. Any difference stops the capture. An unfinished journal cannot be loaded. Limits are 500 pages, 2,000 awards and 1,000 account-years.
+
+**Cases stay in the browser.** The API remains read-only and learns nothing about an investigation. A case holds references, notes and a seal: a hash of the facts shown when the item was saved. Opening a case asks `/api/items` for the present state of each reference. Same seal means unchanged. A different one shows what changed. A record that left the approved set is "unavailable" and its content is withheld. Reports are made only after a fresh check of every item, and not at all if that check fails. An imported case file supplies references, notes and seals. Its facts are ignored and read again.
+
+**Unlike amounts are never combined.** The comparison states shared awards, laws, bills, accounts and organizations. It subtracts only two amounts of the same measure. Case sums are per measure and cover saved items only. Reports put doubtful matches in their own section and carry the dataset banner.
 
 **Reads use one snapshot.** Read-only connections run at REPEATABLE READ. Before, a load committing between two statements of one request, or of `reconcile`, could make a detail disagree with its total.
 
-**An assumed Congress can be filtered out, and doubtful ones are marked.** `citations=stated` keeps only reports that name the Congress beside the bill number. The API defaults to all for compatibility. The interactive panel starts with stated citations only. Select all to include inferred reports. An assumption is marked doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Doubtful assumed citations count only in the inclusive view. Only loaded bills can be compared.
+**Doubtful bill matches are apart by default.** `citations=supported`, the API default, counts reports that name the Congress and those whose assumed Congress nothing contradicts. `stated` keeps only the first group, `doubtful` only the doubtful, `all` everything. The panel starts with `stated`. Every answer lists doubtful matches separately, without money. The evidence graph leaves them out too unless `doubtful=true`, and says how many connections that affects. An assumption is doubtful if a loaded bill with the same number in another Congress already existed that quarter, or if the assumed bill had not been introduced by its end. Only loaded bills can be compared.
 
 **A related bill never stands in for a cited one.** Congress.gov lists related bills and who identified each relationship. Laws made from a related bill appear in their own table, outside every count and without money. Only the Congressional Research Service label "Contained in public law" is described as the law containing the bill's text. The list comes from the cited bill's own page, because the label is worded differently from the other side.
 
@@ -132,6 +158,7 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 | FEC | Form 3X line 23 only. Counts transactions from the current version of each report, excluding memo entries. Two current reports covering the same day are both excluded. Refunds (line 16) are shown beside the total and never subtracted, because the report does not say which contribution was returned. Migration 0004 excludes a whole report when signed, non-memo transactions retained by the connector differ from its stated total. A missing total now rejects capture. |
 | Congress.gov | `law_number` is set only for enacted bills. A bill citation in a filing is documented when the Congress follows the number, and inferred otherwise. |
 | USAspending actions | Signed actions by action date. A recipient window lists every action for one exact UEI over at most 92 days, and search rows must equal the award histories. An action missing from a later window is excluded as withdrawn. |
+| Recipient families | Contract obligations of one calendar year for actions that match one identifier as recipient or parent. Rows must add up to the total from a second endpoint, within one cent per row, because the source rounds. Families can overlap and are never added. |
 | Fund codes | Obligations per award, account and law, by fiscal period. Account totals under a code are cumulative since enactment, so they have no fiscal year and are never shown under one. |
 | Enacted amounts | The amount one paragraph provides to a whole account. Never added to, or divided by, obligations. |
 | Related bills | Congress.gov often states a higher count than it lists. Both numbers are stored, and `related_lists_short` counts the gaps. A missing relation proves nothing. |
@@ -154,7 +181,17 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Filings rarely state the Congress next to a bill number, so most real bill links will be marked as inferred.
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
-- An award's funding hash covers its detail page. The funding page hashes stay in the capture file, as with bill committees.
+- An award's own hash covers its detail page. Its funding pages are stored beside it since migration 0018. Awards loaded earlier need a new capture to gain them, and `lines_without_pages` counts those.
+- USAspending funding rows have no identifier. A row that appears on two pages, or is lost between them, can only be noticed through the stated total and the date order.
+- The end check of a resumable capture reads the ends of each list again, not the middle. A change to a middle page that keeps the total goes unseen.
+- The account total stated on an award appears to cover only rows with a fund code. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
+- An award whose recipient does not state that it is an organization is skipped and counted, not loaded. The default `capture-funding` list picks the first 50 awards without funding, so 50 or more such awards would block it. Name awards to go past them.
+- A bill written as "S 2226", without a period, is not recognized in a lobbying report. New captures count these as `possible_bill_number_not_read`; the count can include text that is not a bill.
+- That a family search matches the parent recorded on each action is inferred from its results: the members change by year. The source does not document it, and its rows do not repeat the parent.
+- A stated parent can be wrong or out of date. In a live check, units were listed under a company with a different name from their present parent.
+- A recipient that may be a person, or states no organization category, gets no profile. This includes parents that appear only as parents. New captures discard incidental parent and family names. Identifiers remain private evidence. Reassess legacy captures separately before any public use.
+- The journal's lock on Windows uses a different system call and has not been run there.
+- Cases exist in one browser profile and are not encrypted. Clearing site data deletes them. Two tabs editing at once: the last save wins. Anyone can edit a downloaded report; its digest shows only whether two reports hold the same evidence and notes.
 - The reviewer check blocks obvious automation names and the CLI needs an interactive terminal. Neither authenticates a person. Only an enrolled login does.
 - Reviewer logins protect against mistakes and impersonation, not against the database owner, who can change anything.
 - A bill's provenance hash covers its main page. The committee page hash stays in the capture file.
@@ -237,7 +274,37 @@ Private captures, loaded into a disposable production-kind database. No mapping 
 | Netted lines | 250 source rows became 128 lines. 37 lines combine several rows, and 14 of those had hidden a reduction. |
 | Very large awards | 6 of the 8 largest awards tried exceed the connector's page budget and cannot be captured. The other two had unresolved recipients. |
 
+## Live check of large awards, 29 December 2026
+
+Private captures with `--resumable`. Nothing is approved, and neither the awards nor their amounts are recorded here.
+
+| Check | Result |
+|---|---|
+| Resuming | One award was captured in 6 sessions of at most 12 new requests: 68 responses, 48 of them read again at the end. No response had changed. |
+| Beyond the old limit | 22 funding pages against the earlier limit of 10. 2,182 source rows, of which 429 carry an obligation, became 242 lines. |
+| Source pages | Every one of the 429 rows is tied to its page and position. 27 lines draw on more than one page. |
+| Reversals | 28 lines had netted a reduction against other rows. |
+| Loading | Loaded into a disposable production-kind database in 0.3 s. A second load changed nothing. Reconciliation passed. |
+| Stated total | **Does not match.** The lines add up to about 0.5% more than the award page states. The gap lies in two of its four fund codes. The award is excluded from funding totals. |
+| Identical rows | 14 groups of identical rows. Counting each group once would not close the gap either, and nothing in the source says whether they are repeats or separate entries. |
+| A second large award | 908 rows. The page total equals only the 283 rows with a fund code. The other 625 are older, carry none and hold most of the money. |
+
+## Live check of recipient families, 30 December 2026
+
+Private captures, loaded into a disposable production-kind database. Nothing was approved, so every view stayed empty.
+
+| Check | Result |
+|---|---|
+| Yearly totals | 5 recipients, calendar year 2024, four windows each: 68 actions. All 5 sums equal the total the source states through the other endpoint, to the cent. The sample is small recipients only. |
+| Families | 6 searches of two parents, 2023-2025. All rows add up to the stated total; one differed by a cent of rounding. |
+| Parents over time | One parent had 17, 39 and 9 recipients in the three years. Another, which is the present parent of the same company, had 0, 0 and 4. |
+| List of children | The same 47 recipients for every year asked, with amounts of zero for 2023 and 2024. Not used. |
+| Profiles | 5 loaded with 3 to 5 stated parents each. The sixth, only a parent, stated no category and was left out. |
+| Loading | 44 recipients, all named. Loading everything again changed nothing. |
+
 ## Speed on a large fictional database
+
+After migration 0019, on 30 December, with 20 families of 200 for each of three years added: recipients and families 0.03 s, refreshing 4,374 proposals 1.80 s, `/api/meta` 1.75 s.
 
 `python benchmark.py` creates and drops its own database: 32,000 actions, 4,000 awards, 400 accounts and 1,500 law paragraphs. Seconds, one run each on a 4-core container. Both columns were measured on 28 December.
 
@@ -257,12 +324,14 @@ Migration 0015 requires authenticated decisions covering the entire old interval
 
 The chain detail endpoint includes a timeline of active calendar quarters. The obligation is a signed decimal string or null for no reviewed link. The citation display limit never caps quarterly counts. The funding table includes the reviewed law text URL.
 
+After migration 0018, on the same data, one run: `/api/meta` 1.05 s, one law in detail 0.29 s, lines behind a quarter 0.15 s, evidence search over 2,400 items 0.17 s, rechecking 50 saved items 0.05 s.
+
 After migration 0016, measured on 29 December on the same data: `/api/meta` 1.06 s, one law in detail 0.40 s (0.18 before, now with left-out lines), and the lines behind one quarter 0.23 s. Every page request reads the whole quarter, to seal the version and carry the running total.
 
 `python chain_demo.py` rebuilds the offline example from a freshly seeded fictional database.
 
 ### December 29 audit
 
-Migration 0017 rejects splits that imply a negative increase or two signs in a single source row. An invalid historical row will block migration until corrected from evidence. For empty or partially documented sets, gross increases and reductions are null. A known net stays available, including zero. Award URLs identify the overview only. Exact funding response pages are still missing.
+Migration 0017 rejects splits that imply a negative increase or two signs in a single source row. An invalid historical row will block migration until corrected from evidence. For empty or partially documented sets, gross increases and reductions are null. A known net stays available, including zero. Award URLs identify the overview only. Migration 0018 adds the exact funding pages beside them.
 
 The browser checks each line position and running balance in integer cents. Previous and next page navigation retain opening balances. The version token and the quarter amount must agree. A discrepancy stops the display. The preview uses the same code against bundled fictional data.

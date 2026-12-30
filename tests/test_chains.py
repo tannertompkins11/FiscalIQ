@@ -66,7 +66,7 @@ class ChainTests(ApiCase):
 
     def test_every_cited_bill_has_an_outcome(self):
         def bills():
-            return {b["outcome"]: b["bills"] for b in self.get(f"{ORG}/chains", fiscal_year=2024)["bills"]}
+            return {b["outcome"]: b["bills"] for b in self.get(f"{ORG}/chains", fiscal_year=2024, citations="all")["bills"]}
         self.assertEqual(bills(), {"enacted": 2, "not_enacted": 2})
         with db.connect(self.dsn) as conn:
             conn.execute("DELETE FROM legislation WHERE bill_id='118-hr-90001'")
@@ -80,9 +80,9 @@ class ChainTests(ApiCase):
             return conn.execute("SELECT * FROM quality_check").fetchall()
 
     def test_an_enacted_law_without_reviewed_money_is_still_listed(self):
-        rows = {r["law_id"]: r for r in self.get(f"{ORG}/chains", fiscal_year=2025)["laws"]}
+        rows = {r["law_id"]: r for r in self.get(f"{ORG}/chains", fiscal_year=2025, citations="all")["laws"]}
         self.assertIsNone(rows["119-9901"]["tagged_obligation"])
-        self.assertEqual(self.get(f"{ORG}/chains/119-9901")["funding"], [])
+        self.assertEqual(self.get(f"{ORG}/chains/119-9901", citations="all")["funding"], [])
 
     def test_contested_enactment_breaks_the_chain(self):
         def change(url, page):
@@ -120,7 +120,7 @@ class ChainTests(ApiCase):
                          sum(Decimal(f["obligation"]) for f in detail["funding"]))
 
     def test_missing_link_is_distinct_from_a_zero_balance(self):
-        data = self.get(f"{ORG}/chains/119-9901")
+        data = self.get(f"{ORG}/chains/119-9901", citations="all")
         self.assertTrue(data["timeline"])
         self.assertTrue(all(q["obligation"] is None for q in data["timeline"]))
 
@@ -145,9 +145,10 @@ class ChainTests(ApiCase):
         for quarter, sets in lines.items():
             for show, stored in sets.items():
                 page = self.get(f"{ORG}/chains/{LAW}/lines", quarter=quarter, show=show, limit=25)
-                for row in page["lines"]:
+                for row in [r for line in page["lines"] for r in (line, *line["pages"])]:
                     row.pop("retrieved_at")
                     row.pop("payload_sha256")
+                for row in page["lines"]:
                     for key in ("public_url", "text_url"):
                         self.assertTrue(row[key] is None or row[key].startswith("https://example.invalid/"))
                 self.assertEqual(stored, page)

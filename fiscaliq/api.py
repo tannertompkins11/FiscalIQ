@@ -42,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.6.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.9.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -177,28 +177,38 @@ CHAIN_NOTICE = ("Each step is a separate record. Together they show that the rec
                 "A bill can change completely before enactment, and a report does not say which section it concerned.")
 
 
-Citations = Literal["all", "stated"]
-# `stated` keeps only reports that name the Congress next to the bill number.
+Citations = Literal["supported", "stated", "all", "doubtful"]
+# How a report identifies the bill: it names the Congress, the Congress is assumed, or a loaded record speaks
+# against that assumption. Doubtful matches stay out unless they are asked for.
+STANDINGS = dict(supported=["stated", "assumed"], stated=["stated"], all=["stated", "assumed", "doubtful"], doubtful=["doubtful"])
 CITED = """SELECT org_id, law_id, bill_id, title, enacted_on, sum(filings)::bigint AS filings, sum(filings_before)::bigint AS filings_before,
       sum(filings_same_quarter)::bigint AS filings_same_quarter, sum(filings_after)::bigint AS filings_after,
-      coalesce(sum(filings) FILTER (WHERE NOT congress_stated), 0)::bigint AS inferred_filings, sum(ambiguous_filings)::bigint AS ambiguous_filings,
+      coalesce(sum(filings) FILTER (WHERE standing='stated'), 0)::bigint AS stated_filings,
+      coalesce(sum(filings) FILTER (WHERE standing<>'stated'), 0)::bigint AS inferred_filings,
+      coalesce(sum(filings) FILTER (WHERE standing='doubtful'), 0)::bigint AS ambiguous_filings,
       min(first_quarter_end) AS first_quarter_end, max(last_quarter_end) AS last_quarter_end
-    FROM organization_cited_law_basis WHERE org_id=%(org)s AND (congress_stated OR %(assumed)s) GROUP BY 1, 2, 3, 4, 5"""
+    FROM organization_cited_law_standing WHERE org_id=%(org)s AND standing=ANY(%(standings)s) GROUP BY 1, 2, 3, 4, 5"""
+# Reports citing a bill, counted by the standings asked for. `b` is organization_bill_standing.
+ASKED = """(CASE WHEN 'stated'=ANY(%(standings)s) THEN b.stated ELSE 0 END + CASE WHEN 'assumed'=ANY(%(standings)s) THEN b.assumed ELSE 0 END
+    + CASE WHEN 'doubtful'=ANY(%(standings)s) THEN b.doubtful ELSE 0 END)"""
 
 
 @app.get("/api/organizations/{org_id}/chains")
-def chains(conn: Conn, org_id: str, fiscal_year: Year, citations: Citations = "all"):
+def chains(conn: Conn, org_id: str, fiscal_year: Year, citations: Citations = "supported"):
     """Enacted laws whose bills an organization's lobbying reports cite, and money on its awards tied to the same laws.
 
     `bills` counts every cited bill by outcome, so the ones that lead nowhere stay visible. Laws without
     any reviewed link to money are listed too. Citations cover all loaded years; money covers one fiscal year.
     `related` holds laws made from a different bill that Congress.gov relates to a cited one. It is never
-    part of `laws`, and no money is shown for it."""
+    part of `laws`, and no money is shown for it.
+
+    `doubtful` holds the matches left out of everything else because a loaded record speaks against the
+    assumed Congress. They carry no money: the link that would lead to it is in doubt."""
     if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
         raise HTTPException(404, "Unknown organization")
-    params = dict(org=org_id, year=fiscal_year, assumed=citations == "all")
-    bills = rows(conn, """SELECT outcome, count(*) AS bills FROM organization_bill
-        WHERE org_id=%(org)s AND (filings > inferred_filings OR %(assumed)s) GROUP BY 1 ORDER BY 1""", params)
+    params = dict(org=org_id, year=fiscal_year, standings=STANDINGS[citations])
+    bills = rows(conn, f"""SELECT o.outcome, count(*) AS bills FROM organization_bill o JOIN organization_bill_standing b USING (org_id, bill_id)
+        WHERE org_id=%(org)s AND {ASKED}>0 GROUP BY 1 ORDER BY 1""", params)
     found = rows(conn, f"""WITH c AS MATERIALIZED ({CITED}),
           tagged AS MATERIALIZED (SELECT law_id, sum(obligation) AS obligation, count(DISTINCT award_id) AS awards
             FROM law_funding_line WHERE org_id=%(org)s AND fiscal_year=%(year)s AND status='linked' GROUP BY 1),
@@ -207,12 +217,21 @@ def chains(conn: Conn, org_id: str, fiscal_year: Year, citations: Citations = "a
         SELECT c.*, t.obligation AS tagged_obligation, coalesce(t.awards, 0) AS tagged_awards, coalesce(a.accounts, 0) AS appropriated_accounts
         FROM c LEFT JOIN tagged t USING (law_id) LEFT JOIN enacted a USING (law_id)
         ORDER BY t.obligation DESC NULLS LAST, a.accounts DESC NULLS LAST, c.enacted_on, c.law_id""", params)
-    related = rows(conn, """SELECT r.bill_id, r.bill_title, CASE WHEN %(assumed)s THEN r.filings ELSE r.filings - r.inferred_filings END AS filings,
-          CASE WHEN %(assumed)s THEN r.inferred_filings ELSE 0 END AS inferred_filings,
+    related = rows(conn, f"""SELECT r.bill_id, r.bill_title, {ASKED} AS filings,
+          {ASKED} - CASE WHEN 'stated'=ANY(%(standings)s) THEN b.stated ELSE 0 END AS inferred_filings,
           r.related_bill_id, r.law_id, r.law_title, r.enacted_on, r.text_in_law, r.relationships, p.public_url, p.retrieved_at, p.payload_sha256
-        FROM related_law r JOIN provenance p ON p.id=r.evidence WHERE r.org_id=%(org)s AND (r.filings > r.inferred_filings OR %(assumed)s)
+        FROM related_law r JOIN organization_bill_standing b USING (org_id, bill_id) JOIN provenance p ON p.id=r.evidence
+        WHERE r.org_id=%(org)s AND {ASKED}>0
         ORDER BY r.text_in_law DESC, r.bill_id, r.law_id""", params)
-    return dict(fiscal_year=fiscal_year, citations=citations, notice=CHAIN_NOTICE, bills=bills, laws=found, related=related)
+    apart = "doubtful" not in STANDINGS[citations]
+    doubtful = dict(
+        **conn.execute("""SELECT count(*) AS bills, count(*) FILTER (WHERE stated+assumed=0) AS bills_only FROM organization_bill_standing
+            WHERE org_id=%s AND doubtful>0""", (org_id,)).fetchone(),
+        laws=rows(conn, """SELECT law_id, bill_id, title, enacted_on, sum(filings) FILTER (WHERE standing='doubtful')::bigint AS filings,
+              coalesce(sum(filings) FILTER (WHERE standing<>'doubtful'), 0)::bigint AS supported_filings
+            FROM organization_cited_law_standing WHERE org_id=%(org)s GROUP BY 1, 2, 3, 4
+            HAVING bool_or(standing='doubtful') ORDER BY enacted_on, law_id""", params)) if apart else dict(bills=0, bills_only=0, laws=[])
+    return dict(fiscal_year=fiscal_year, citations=citations, notice=CHAIN_NOTICE, bills=bills, laws=found, related=related, doubtful=doubtful)
 
 
 def chain_timeline(quarters, funding, held=()):
@@ -230,19 +249,21 @@ def chain_timeline(quarters, funding, held=()):
 
 
 @app.get("/api/organizations/{org_id}/chains/{law_id}")
-def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100, citations: Citations = "all"):
+def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1, le=200)] = 100, citations: Citations = "supported"):
     """The records behind one organization and law, across all loaded years: reports, enactment and tagged award money."""
-    params = dict(org=org_id, law=law_id, assumed=citations == "all", limit=limit)
+    params = dict(org=org_id, law=law_id, standings=STANDINGS[citations], limit=limit)
     law = rows(conn, f"""SELECT c.*, p.public_url, p.retrieved_at, p.payload_sha256 FROM ({CITED}) c
         JOIN enacted_law e USING (law_id) JOIN provenance p ON p.id=e.evidence WHERE c.law_id=%(law)s""", params)
     if not law:
         raise HTTPException(404, "No approved report cites this law")
-    quarters = rows(conn, """SELECT date_trunc('quarter', quarter_end)::date AS quarter_start, count(*) AS filings FROM law_citation
-        WHERE org_id=%(org)s AND law_id=%(law)s AND (congress_stated OR %(assumed)s) GROUP BY 1 ORDER BY 1""", params)
-    cited = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, c.timing,
+    quarters = rows(conn, """SELECT date_trunc('quarter', c.quarter_end)::date AS quarter_start, count(*) AS filings
+        FROM law_citation c JOIN bill_citation_standing s ON s.filing_uuid=c.filing_id AND s.bill_id=c.bill_id
+        WHERE c.org_id=%(org)s AND c.law_id=%(law)s AND s.standing=ANY(%(standings)s) GROUP BY 1 ORDER BY 1""", params)
+    cited = rows(conn, """SELECT c.filing_id, c.quarter_end, c.citation, c.congress_stated, s.standing, c.timing,
           (SELECT array_agg(coalesce(a.other_bill_id, a.reason) ORDER BY coalesce(a.other_bill_id, a.reason)) FROM ambiguous_citation a
             WHERE a.filing_uuid=c.filing_id AND a.bill_id=c.bill_id) AS doubts, p.public_url, p.retrieved_at, p.payload_sha256
-        FROM law_citation c JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%(org)s AND c.law_id=%(law)s AND (c.congress_stated OR %(assumed)s)
+        FROM law_citation c JOIN bill_citation_standing s ON s.filing_uuid=c.filing_id AND s.bill_id=c.bill_id
+        JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%(org)s AND c.law_id=%(law)s AND s.standing=ANY(%(standings)s)
         ORDER BY c.quarter_end, c.filing_id LIMIT %(limit)s""", params)
     funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator, v.evidence_url AS text_url,
           count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation FROM law_funding_line f
@@ -253,20 +274,45 @@ def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1
     enacted = rows(conn, """SELECT federal_account, account_title, treasury_account, heading, statute_page, amount, first_year, last_year,
           text_url, crosswalk_url, crosswalk_locator, array_agg(DISTINCT fiscal_year ORDER BY fiscal_year) AS award_years
         FROM organization_appropriation WHERE org_id=%(org)s AND law_id=%(law)s GROUP BY provision_key, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ORDER BY 1, 3""", params)
-    return dict(notice=CHAIN_NOTICE, law=law[0], timeline=chain_timeline(quarters, funding, held), quarters=quarters, citations=cited,
+    left = conn.execute("""SELECT coalesce(sum(filings), 0)::bigint AS n FROM organization_cited_law_standing
+        WHERE org_id=%(org)s AND law_id=%(law)s AND standing='doubtful' AND NOT 'doubtful'=ANY(%(standings)s)""", params).fetchone()["n"]
+    return dict(notice=CHAIN_NOTICE, law=dict(law[0], doubtful_left_out=left), timeline=chain_timeline(quarters, funding, held), quarters=quarters, citations=cited,
                 funding=funding, appropriations=enacted)
 
 
 def _summary(lines):
-    """Signed totals of a set of funding lines, in exact cents. No lines means no amount, not zero."""
-    zero, counts = Decimal("0.00"), [line["source_rows"] for line in lines]
-    total = sum((line["obligation"] for line in lines), zero)
-    # One unknown split makes both gross amounts unknown, even when the net is zero.
-    reductions = [line["source_reductions"] for line in lines]
-    down = sum(reductions, zero) if reductions and None not in reductions else None
-    return dict(lines=len(lines), awards=len({line["award_id"] for line in lines}), source_rows=None if None in counts else sum(counts),
-                obligation=str(total) if lines else None, increases=str(total - down) if down is not None else None,
-                decreases=str(down) if down is not None else None)
+    """Signed totals of a set of funding lines, in exact cents. No lines means no amount, not zero.
+
+    Gross increases and reductions are given only when every line recorded them. If some did not, both are
+    null and `recorded` covers the lines that did. A net amount alone never says that nothing was reversed."""
+    zero = Decimal("0.00")
+    known = [line for line in lines if line["reversals_known"]]
+    down = sum((line["source_reductions"] for line in known), zero)
+    up = sum((line["obligation"] for line in known), zero) - down
+    whole = bool(lines) and len(known) == len(lines)
+    return dict(lines=len(lines), awards=len({line["award_id"] for line in lines}),
+                source_rows=sum(line["source_rows"] for line in known) if whole else None,
+                obligation=str(sum((line["obligation"] for line in lines), zero)) if lines else None,
+                increases=str(up) if whole else None, decreases=str(down) if whole else None,
+                unrecorded_lines=len(lines) - len(known),
+                recorded=dict(lines=len(known), increases=str(up), decreases=str(down)) if known and not whole else None)
+
+
+def _reversals(line):
+    """What is known about the rows inside one net line. Unknown is null, never zero."""
+    known = line["reversals_known"]
+    return dict(source_rows=line["source_rows"] if known else None, source_reductions=line["source_reductions"] if known else None,
+                source_increases=line["obligation"] - line["source_reductions"] if known else None, reversals_known=known)
+
+
+def _line_pages(conn, lines):
+    """The responses each funding line was added up from, by line. An empty list means they were not kept."""
+    found = {line["line_id"]: [] for line in lines}
+    for r in conn.execute("""SELECT l.id AS line_id, s.positions, s.obligation, s.reductions, g.public_url, g.request, g.retrieved_at, g.payload_sha256
+            FROM award_funding_line l JOIN award_funding f USING (award_id) JOIN funding_line_source s ON s.evidence=f.evidence AND s.line_no=l.line_no
+            JOIN source_page g ON g.id=s.page_id WHERE l.id=ANY(%s) ORDER BY l.id, (g.request->>'page')::int, g.id""", (list(found),)):
+        found[r.pop("line_id")].append(plain(dict(r, page=(r["request"] or {}).get("page"), rows=len(r["positions"]))))
+    return found
 
 
 @app.get("/api/organizations/{org_id}/chains/{law_id}/lines")
@@ -278,17 +324,19 @@ def chain_lines(conn: Conn, org_id: str, law_id: str, quarter: date, show: Liter
     equals `total.obligation`. Send back `version` when asking for another page: if the lines changed in
     between, the answer is 409 rather than pages that do not add up. The source gives its rows no
     identifier, so `position` is a place in this list and not a lasting reference. Rows that differ only in
-    amount were added into one line when captured; `source_rows` says how many, or null if not recorded."""
+    amount were added into one line when captured; `source_rows` says how many, or null if not recorded.
+    `line_key` does last. `pages` lists every response that gave rows to the line, with the rows' places."""
     if quarter.day != 1 or quarter.month % 3 != 1:
         raise HTTPException(422, "Give the first day of a calendar quarter")
-    found = conn.execute("""SELECT s.*, p.revision FROM law_line_standing s JOIN provenance p ON p.id=s.evidence
+    found = conn.execute("""SELECT s.*, l.reversals_known, l.line_key, p.revision FROM law_line_standing s JOIN award_funding_line l ON l.id=s.line_id
+        JOIN provenance p ON p.id=s.evidence
         WHERE s.org_id=%s AND s.law_id=%s AND s.quarter_start=%s
         ORDER BY s.award_id, s.period_end, s.federal_account, s.fund_code, s.program_activity_code, s.program_activity_name, s.obligation, s.line_id""",
                          (org_id, law_id, quarter)).fetchall()
     if not found:
         raise HTTPException(404, "No award funding is tagged to this law in this quarter")
     seal = sha256(json.dumps([[r["revision"], r["standing"], r["law_review_id"], r["period_end"], r["federal_account"], r["fund_code"],
-                               r["program_activity_code"], r["program_activity_name"], r["obligation"]] for r in found], default=str).encode()).hexdigest()
+                               r["program_activity_code"], r["program_activity_name"], r["obligation"], r["reversals_known"], r["source_reductions"]] for r in found], default=str).encode()).hexdigest()
     if version not in (None, seal):
         raise HTTPException(409, "These lines changed since the first page. Start again")
     counted, held = [r for r in found if r["standing"] == "linked"], {}
@@ -299,18 +347,86 @@ def chain_lines(conn: Conn, org_id: str, law_id: str, quarter: date, show: Liter
     page, running = chosen[offset:offset + limit], sum((r["obligation"] for r in chosen[:offset]), Decimal("0.00"))
     sources = {r["id"]: r for r in conn.execute("SELECT id, public_url, retrieved_at, payload_sha256 FROM provenance WHERE id=ANY(%s)", ([r["evidence"] for r in page],))}
     reviews = {r["id"]: r for r in conn.execute("SELECT id, locator, evidence_url FROM law_link_review WHERE id=ANY(%s)", ([r["law_review_id"] for r in page],))}
-    lines = []
+    lines, pages = [], _line_pages(conn, page)
     for position, r in enumerate(page, offset + 1):
         running += r["obligation"]
         review = reviews.get(r["law_review_id"]) if r["standing"] == "linked" else None
         source = sources[r["evidence"]]
         lines.append(plain(dict(
             {k: r[k] for k in ("award_id", "federal_account", "account_title", "program_activity_code", "program_activity_name", "fund_code",
-                               "fiscal_year", "fiscal_period", "period_end", "standing", "obligation", "source_rows", "source_reductions")},
+                               "fiscal_year", "fiscal_period", "period_end", "standing", "obligation", "line_key")}, **_reversals(r), pages=pages[r["line_id"]],
             position=position, running=running, award_account_obligation=r["account_obligation"], locator=review and review["locator"],
             text_url=review and review["evidence_url"], public_url=source["public_url"], retrieved_at=source["retrieved_at"], payload_sha256=source["payload_sha256"])))
     return dict(quarter_start=quarter, version=seal, show=show, offset=offset, limit=limit, total=_summary(chosen), counted=_summary(counted),
                 held=[dict(_summary(held[reason]), standing=reason) for reason in sorted(held)], lines=lines)
+
+
+ItemKind = Literal["action", "report", "contribution", "funding", "citation"]
+ItemBasis = Literal["documented", "assumed", "doubtful"]
+
+
+def _items(conn, found):
+    """Evidence items in one shape, each with a seal over its facts.
+
+    The seal leaves out when and in which response a fact was read, so it changes only if the fact does.
+    A saved case compares seals to learn that evidence changed."""
+    funding = [r for r in found if r["kind"] == "funding"]
+    pages = _line_pages(conn, funding)
+    lines = {r["line_id"]: r for r in conn.execute("""SELECT f.id AS line_id, f.status, f.locator, f.text_url, f.fund_code, l.obligation, l.source_rows,
+        l.source_reductions, l.reversals_known FROM law_funding_line f JOIN award_funding_line l ON l.id=f.id WHERE f.id=ANY(%s)""", ([r["line_id"] for r in funding],))}
+    sources = {r["id"]: r for r in conn.execute("SELECT id, source, native_id, public_url, request, retrieved_at, payload_sha256 FROM provenance WHERE id=ANY(%s)",
+                                                ([r["evidence"] for r in found],))}
+    laws = {r["law_id"]: r for r in conn.execute("SELECT law_id, title, enacted_on FROM enacted_law WHERE law_id=ANY(%s)", ([r["law_id"] for r in found if r["law_id"]],))}
+    doubts = {}
+    for r in conn.execute("SELECT DISTINCT filing_uuid||':'||bill_id AS id, coalesce(other_bill_id, reason) AS doubt FROM ambiguous_citation WHERE filing_uuid=ANY(%s) ORDER BY 1, 2",
+                          ([r["id"].rsplit(":", 1)[0] for r in found if r["basis"] == "doubtful"],)):
+        doubts.setdefault(r["id"], []).append(r["doubt"])
+    result = []
+    for r in found:
+        law, source, line = laws.get(r["law_id"]), sources[r["evidence"]], lines.get(r["line_id"])
+        facts = plain({k: r[k] for k in ("org_id", "kind", "id", "on_date", "basis", "amount", "measure", "title", "detail", "award_id", "federal_account", "bill_id", "law_id")})
+        facts.update(law_title=law and law["title"], enacted_on=law and law["enacted_on"], doubts=doubts.get(r["id"], []),
+                     law_status=line and line["status"], fund_code=line and line["fund_code"], locator=line and line["locator"], text_url=line and line["text_url"],
+                     reversals=plain(_reversals(line)) if line else None)
+        seal = sha256(json.dumps(facts, sort_keys=True, default=str).encode()).hexdigest()
+        result.append(dict(facts, ref="|".join((r["org_id"], r["kind"], r["id"])), seal=seal,
+                           source={k: v for k, v in source.items() if k != "id"}, pages=pages.get(r["line_id"], [])))
+    return result
+
+
+@app.get("/api/organizations/{org_id}/items")
+def items(conn: Conn, org_id: str, kind: Annotated[list[ItemKind] | None, Query()] = None, basis: Annotated[list[ItemBasis] | None, Query()] = None,
+          since: date | None = None, until: date | None = None, smallest: Decimal | None = None, largest: Decimal | None = None,
+          text: Annotated[str, Query(max_length=100)] = "", limit: Annotated[int, Query(ge=1, le=100)] = 25, offset: Annotated[int, Query(ge=0)] = 0):
+    """Approved evidence about one organization, filtered. `smallest` and `largest` compare signed amounts and drop items without one.
+
+    Doubtful bill matches appear only when `basis` asks for them. `doubtful` counts those that fit the other filters."""
+    if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
+        raise HTTPException(404, "Unknown organization")
+    like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    params = dict(org=org_id, kinds=kind, since=since, until=until, low=smallest, high=largest, like=like, basis=basis or ["documented", "assumed"], limit=limit, offset=offset)
+    found = conn.execute("""WITH i AS MATERIALIZED (SELECT * FROM evidence_item WHERE org_id=%(org)s AND (%(kinds)s::text[] IS NULL OR kind=ANY(%(kinds)s))
+          AND (%(since)s::date IS NULL OR on_date>=%(since)s) AND (%(until)s::date IS NULL OR on_date<=%(until)s)
+          AND (%(low)s::numeric IS NULL OR amount>=%(low)s) AND (%(high)s::numeric IS NULL OR amount<=%(high)s)
+          AND concat_ws(' ', id, title, detail, federal_account, bill_id, law_id) ILIKE %(like)s),
+        page AS (SELECT * FROM i WHERE basis=ANY(%(basis)s) ORDER BY on_date DESC, kind, id LIMIT %(limit)s OFFSET %(offset)s)
+        SELECT page.*, n.total, n.doubtful FROM (SELECT count(*) FILTER (WHERE basis=ANY(%(basis)s)) AS total, count(*) FILTER (WHERE basis='doubtful') AS doubtful FROM i) n
+        LEFT JOIN page ON true ORDER BY page.on_date DESC, page.kind, page.id""", params).fetchall()
+    return dict(total=found[0]["total"], doubtful=found[0]["doubtful"], offset=offset, limit=limit, items=_items(conn, [r for r in found if r["id"]]))
+
+
+@app.get("/api/items")
+def items_again(conn: Conn, ref: Annotated[list[Annotated[str, Query(max_length=400)]], Query(min_length=1, max_length=50)]):
+    """The present state of saved evidence. An item that is gone from the approved records comes back as unavailable,
+    which can mean a withdrawn record, a revoked approval, a dispute or a new identity. The API does not say which."""
+    wanted = [tuple(r.split("|", 2)) for r in ref]
+    if any(len(w) != 3 for w in wanted):
+        raise HTTPException(422, "Give references as organization|kind|id")
+    found = conn.execute("""SELECT * FROM evidence_item WHERE org_id=ANY(%(o)s) AND kind=ANY(%(k)s) AND id=ANY(%(i)s)""",
+                         dict(o=[w[0] for w in wanted], k=[w[1] for w in wanted], i=[w[2] for w in wanted])).fetchall()
+    now = {i["ref"]: i for i in _items(conn, [r for r in found if (r["org_id"], r["kind"], r["id"]) in set(wanted)])}
+    return dict(dataset=db.dataset_kind(conn), checked_at=conn.execute("SELECT now() AS now").fetchone()["now"],
+                items=[dict(ref=r, available=r in now, item=now.get(r)) for r in dict.fromkeys(ref)])
 
 
 @app.get("/api/organizations/{org_id}/coverage")
@@ -322,10 +438,46 @@ def coverage(conn: Conn, org_id: str):
     return result
 
 
+FAMILY_NOTICE = ("Search membership can change from year to year. It does not establish ownership or the parent on any action. "
+                 "Amounts appear only for recipients approved for this organization for the full year.")
+
+
+@app.get("/api/organizations/{org_id}/recipients")
+def recipients(conn: Conn, org_id: str, year: Year):
+    """Approved contract recipients, checked against the yearly total the source states, and related search results.
+
+    `families` has one entry per full-year approved search identifier. Entries can overlap. Never add them together."""
+    if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
+        raise HTTPException(404, "Unknown organization")
+    params = dict(org=org_id, year=year)
+    checked = rows(conn, """SELECT c.uei, coalesce(e.name, c.uei) AS name,
+          (SELECT array_agg(DISTINCT m.relation ORDER BY m.relation) FROM approved_mapping m WHERE m.org_id=c.org_id AND m.scheme='uei' AND m.identifier=c.uei
+            AND m.period && daterange(make_date(c.year, 1, 1), make_date(c.year + 1, 1, 1))) AS relations,
+          c.status, c.actions, c.loaded, c.stated, CASE WHEN c.status IN ('matches','differs') THEN c.loaded - c.stated END AS difference, c.days, c.days_covered,
+          p.public_url, p.request, p.retrieved_at, p.payload_sha256
+        FROM recipient_year_check c LEFT JOIN source_entity e ON e.scheme='uei' AND e.identifier=c.uei LEFT JOIN provenance p ON p.id=c.evidence
+        WHERE c.org_id=%(org)s AND c.year=%(year)s ORDER BY c.loaded DESC, c.uei""", params)
+    standings = rows(conn, """SELECT searched_uei, standing, count(*) AS recipients, CASE WHEN standing='counted' THEN sum(obligation) END AS obligation FROM family_standing
+        WHERE org_id=%(org)s AND year=%(year)s GROUP BY 1, 2 ORDER BY 1, 2""", params)
+    found = rows(conn, """SELECT f.searched_uei, coalesce(e.name, f.searched_uei) AS name, f.unidentified <> 0 AS has_unidentified, f.source_rows,
+          (SELECT count(*) FROM recipient_family_member m WHERE m.family_id=f.family_id) AS members,
+          p.public_url, p.request, p.retrieved_at, p.payload_sha256
+        FROM recipient_family f JOIN provenance p ON p.id=f.evidence LEFT JOIN source_entity e ON e.scheme='uei' AND e.identifier=f.searched_uei
+        WHERE f.year=%(year)s AND NOT EXISTS (SELECT 1 FROM contested_record x WHERE x.evidence=f.evidence)
+          AND EXISTS (SELECT 1 FROM approved_mapping a WHERE a.scheme='uei' AND a.identifier=f.searched_uei AND a.org_id=%(org)s
+            GROUP BY a.identifier HAVING range_agg(a.period) @> daterange(make_date(f.year, 1, 1), make_date(f.year + 1, 1, 1)))
+        ORDER BY f.searched_uei""", params)
+    return dict(year=year, notice=FAMILY_NOTICE, recipients=checked, families=[
+        dict(f, standings=[{k: v for k, v in s.items() if k != "searched_uei"} for s in standings if s["searched_uei"] == f["searched_uei"]]) for f in found])
+
+
 # Undated relationships (bill referrals) always apply; mappings apply when their period meets the year.
 IN_YEAR = """(on_date IS NULL OR extract(year FROM on_date)=%(year)s)
     AND (period IS NULL OR period && daterange(make_date(%(year)s,1,1), make_date(%(year)s+1,1,1)))"""
 
+
+# Reports whose assumed bill a loaded record speaks against, by the evidence and bill of their graph edge.
+DOUBT = "SELECT f.evidence, a.bill_id FROM ambiguous_citation a JOIN lda_filing f USING (filing_uuid) GROUP BY 1, 2"
 
 KNOWN = ("SELECT 1 FROM graph_record WHERE src_type=%s AND src_id=%s LIMIT 1",
          "SELECT 1 FROM graph_record WHERE dst_type=%s AND dst_id=%s LIMIT 1")
@@ -333,13 +485,15 @@ KNOWN = ("SELECT 1 FROM graph_record WHERE src_type=%s AND src_id=%s LIMIT 1",
 
 @app.get("/api/graph")
 def graph(conn: Conn, type: NodeType, id: str, year: Year = 2025,
-          depth: Annotated[int, Query(ge=1, le=3)] = 1, limit: Annotated[int, Query(ge=10, le=300)] = 120):
-    """Relationships within `depth` steps of a node, aggregated from individual records."""
+          depth: Annotated[int, Query(ge=1, le=3)] = 1, limit: Annotated[int, Query(ge=10, le=300)] = 120, doubtful: bool = False):
+    """Relationships within `depth` steps of a node, aggregated from individual records.
+
+    Doubtful bill matches are left out and counted in `doubtful_left_out`, unless `doubtful` is set."""
     start = (type, id)
     if not any(conn.execute(query, (type, id)).fetchone() for query in KNOWN) and not (type == "organization" and conn.execute(
             "SELECT 1 FROM organization WHERE id=%s", (id,)).fetchone()):
         raise HTTPException(404, "No approved records for this node")
-    seen, frontier, edges, truncated = {start: 0}, [start], {}, False
+    seen, frontier, edges, truncated, left_out = {start: 0}, [start], {}, False, set()
     for step in range(1, depth + 1):
         if not frontier:
             break
@@ -348,17 +502,23 @@ def graph(conn: Conn, type: NodeType, id: str, year: Year = 2025,
               SELECT * FROM graph_record WHERE src_type=ANY(%(types)s) AND src_id=ANY(%(ids)s)
               UNION ALL SELECT * FROM graph_record WHERE dst_type=ANY(%(types)s) AND dst_id=ANY(%(ids)s)
                 AND NOT (src_type=ANY(%(types)s) AND src_id=ANY(%(ids)s))),
-            f AS (SELECT * FROM unnest(%(types)s::text[], %(ids)s::text[]) AS f(type, id))
+            f AS (SELECT * FROM unnest(%(types)s::text[], %(ids)s::text[]) AS f(type, id)),
+            doubt AS MATERIALIZED ({DOUBT})
             SELECT src_type, src_id, dst_type, dst_id, kind,
-              CASE WHEN bool_or(basis='inferred') THEN 'inferred' ELSE min(basis) END AS basis,
-              count(*) AS records,
-              count(*) FILTER (WHERE basis='inferred') AS inferred_records, sum(amount) AS amount, max(measure) AS measure
-            FROM near WHERE ((src_type, src_id) IN (SELECT type, id FROM f)
-              OR (dst_type, dst_id) IN (SELECT type, id FROM f)) AND {IN_YEAR}
+              CASE WHEN bool_or(basis='inferred') FILTER (WHERE shown) THEN 'inferred' ELSE min(basis) END AS basis,
+              count(*) FILTER (WHERE shown) AS records, count(*) FILTER (WHERE shown AND basis='inferred') AS inferred_records,
+              count(*) FILTER (WHERE doubtful) AS doubtful_records, sum(amount) AS amount, max(measure) AS measure
+            FROM (SELECT n.*, d.evidence IS NOT NULL AS doubtful, d.evidence IS NULL OR %(doubtful)s AS shown FROM near n
+              LEFT JOIN doubt d ON n.kind='cited_bill' AND d.evidence=n.evidence AND d.bill_id=n.dst_id) g
+            WHERE ((src_type, src_id) IN (SELECT type, id FROM f) OR (dst_type, dst_id) IN (SELECT type, id FROM f)) AND {IN_YEAR}
             GROUP BY 1, 2, 3, 4, 5 ORDER BY sum(amount) DESC NULLS LAST, 1, 2, 3, 4, 5""",
-                     dict(types=[n[0] for n in frontier], ids=[n[1] for n in frontier], year=year))
+                     dict(types=[n[0] for n in frontier], ids=[n[1] for n in frontier], year=year, doubtful=doubtful))
         frontier = []
         for edge in found:
+            if edge["doubtful_records"] and not doubtful:
+                left_out.add(tuple(edge[c] for c in COLUMNS))
+            if not edge["records"]:
+                continue
             ends = [(edge["src_type"], edge["src_id"]), (edge["dst_type"], edge["dst_id"])]
             new = [n for n in ends if n not in seen]
             if len(seen) + len(new) > limit:
@@ -371,15 +531,15 @@ def graph(conn: Conn, type: NodeType, id: str, year: Year = 2025,
     labels = {(r["type"], r["id"]): r["label"] for r in conn.execute(
         """SELECT n.* FROM graph_node n JOIN unnest(%s::text[], %s::text[]) AS f(type, id) USING (type, id)""",
         ([n[0] for n in seen], [n[1] for n in seen]))}
-    return dict(year=year, start=dict(type=type, id=id), truncated=truncated, edges=list(edges.values()),
+    return dict(year=year, start=dict(type=type, id=id), truncated=truncated, doubtful_left_out=len(left_out), edges=list(edges.values()),
                 nodes=[dict(type=t, id=i, depth=d, label=labels.get((t, i)) or i) for (t, i), d in seen.items()])
 
 
 @app.get("/api/evidence")
 def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, dst_id: str, kind: str, year: Year,
-             limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0):
-    """Every source record or review behind one relationship."""
-    result = rows(conn, f"""SELECT g.basis, g.on_date, g.amount, g.measure, g.rationale, count(*) OVER () AS total_records,
+             limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0, doubtful: bool = False):
+    """Every source record or review behind one relationship. Doubtful bill matches appear only if `doubtful` is set."""
+    result = rows(conn, f"""WITH d AS MATERIALIZED ({DOUBT}) SELECT g.basis, d.evidence IS NOT NULL AS doubtful, g.on_date, g.amount, g.measure, g.rationale, count(*) OVER () AS total_records,
           p.source, p.record_type, p.native_id, p.revision, p.payload_sha256, p.retrieved_at,
           coalesce(p.public_url, r.evidence_url) AS public_url, CASE WHEN r.id IS NOT NULL THEN 'a reviewer' END AS reviewer, coalesce(r.decided_at, v.decided_at, w.decided_at) AS decided_at,
           coalesce(v.locator, w.crosswalk_locator) AS locator, coalesce(v.evidence_url, w.crosswalk_url) AS text_url,
@@ -391,15 +551,23 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
               w.text_evidence, w.account_evidence, w.law_evidence)
           ) END AS support
         FROM graph_record g LEFT JOIN provenance p ON p.id=g.evidence
+        LEFT JOIN d ON g.kind='cited_bill' AND d.evidence=g.evidence AND d.bill_id=g.dst_id
         LEFT JOIN mapping_review r ON r.id=g.review_id
         LEFT JOIN law_link_review v ON v.id=g.law_review_id
         LEFT JOIN appropriation_review w ON w.id=g.appropriation_review_id
-        WHERE (src_type, src_id, dst_type, dst_id, kind)=(%(st)s, %(si)s, %(dt)s, %(di)s, %(k)s) AND {IN_YEAR}
+        WHERE (src_type, src_id, dst_type, dst_id, kind)=(%(st)s, %(si)s, %(dt)s, %(di)s, %(k)s) AND {IN_YEAR} AND (d.evidence IS NULL OR %(doubtful)s)
         ORDER BY on_date, p.native_id LIMIT %(limit)s OFFSET %(offset)s""",
-                  dict(st=src_type, si=src_id, dt=dst_type, di=dst_id, k=kind, year=year, limit=limit, offset=offset))
+                  dict(st=src_type, si=src_id, dt=dst_type, di=dst_id, k=kind, year=year, limit=limit, offset=offset, doubtful=doubtful))
     if not result:
         raise HTTPException(404, "No approved evidence for this relationship")
-    return result
+    # Whose evidence each record is. Following an agency or a bill shows records of other organizations too.
+    owners = {}
+    for r in rows(conn, """SELECT 'award_action' AS record_type, transaction_id AS native_id, org_id FROM contract_action WHERE transaction_id=ANY(%(ids)s)
+          UNION SELECT 'lda_filing', filing_id, org_id FROM lobbying WHERE filing_id=ANY(%(ids)s)
+          UNION SELECT 'fec_disbursement', g.transaction_id, a.org_id FROM pac_giving g JOIN affiliation a ON a.pac_id=g.pac_id AND g.paid_on>=a.valid_from
+            AND (a.valid_to IS NULL OR g.paid_on<=a.valid_to) WHERE g.transaction_id=ANY(%(ids)s) ORDER BY 3""", dict(ids=[r["native_id"] for r in result])):
+        owners.setdefault((r["record_type"], r["native_id"]), []).append(r["org_id"])
+    return [dict(r, organizations=owners.get((r["record_type"], r["native_id"]), [])) for r in result]
 
 
 @app.get("/", include_in_schema=False)

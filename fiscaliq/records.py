@@ -43,6 +43,28 @@ class AwardWindow(Projected):
     transactions: list[WindowEntry]
 
 
+def _fits(rows, net, reductions):
+    if net - reductions < 0:
+        raise ValueError("Reductions leave a negative gross increase")
+    if rows == 1 and reductions != min(net, 0):
+        raise ValueError("One row is either an increase or a reduction")
+
+
+class LineSource(Projected):
+    """The rows one response gave to one funding line, by their place on that page."""
+    page: Annotated[int, Field(ge=0)]
+    positions: Annotated[list[Annotated[int, Field(ge=1, le=100)]], Field(min_length=1)]
+    obligation: Money
+    reductions: Annotated[Money, Field(le=0)]
+
+    @model_validator(mode="after")
+    def fits(self):
+        if len(set(self.positions)) != len(self.positions):
+            raise ValueError("Repeated row")
+        _fits(len(self.positions), self.obligation, self.reductions)
+        return self
+
+
 class FundingLine(Projected):
     federal_account: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}-[0-9]{4}$")]
     account_title: Text
@@ -57,15 +79,18 @@ class FundingLine(Projected):
     source_reductions: Annotated[Money, Field(le=0)] | None = None
 
     @model_validator(mode="after")
-    def check_reductions(self):
+    def reversals_fit(self):
+        """Recorded reversals must fit the net amount. A half-recorded pair is not knowledge."""
         if (self.source_rows is None) != (self.source_reductions is None):
-            raise ValueError("Source row count and reductions must be supplied together")
-        if self.source_reductions is not None:
-            if self.source_reductions > self.obligation:
-                raise ValueError("Implied increases cannot be negative")
-            if self.source_rows == 1 and self.source_reductions != min(self.obligation, 0):
-                raise ValueError("A single source row cannot contain both increases and reductions")
+            raise ValueError("Row count and reductions go together")
+        if self.source_rows is not None:
+            _fits(self.source_rows, self.obligation, self.source_reductions)
         return self
+
+    def key(self):
+        """What makes two source rows part of one line: everything but the amount."""
+        return (self.federal_account, self.account_title, self.program_activity_code or "", self.program_activity_name or "",
+                self.fiscal_year, self.fiscal_period, self.fund_code or "")
 
 
 class CodeTotal(Projected):
@@ -81,6 +106,12 @@ class AwardFunding(Projected):
     account_obligation: Money
     lines: list[FundingLine]
     fund_codes: list[CodeTotal] = []
+
+    @model_validator(mode="after")
+    def distinct_lines(self):
+        if len({line.key() for line in self.lines}) != len(self.lines):
+            raise ValueError("Repeated funding line")
+        return self
 
 
 class FederalAccountYear(Projected):
@@ -276,6 +307,57 @@ class BillRelations(Projected):
     relations: list[BillRelation]
 
 
+Uei = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{12}$")]
+
+
+class StatedParent(Projected):
+    parent_uei: Uei
+    parent_name: Text
+
+
+class RecipientProfile(Projected):
+    """Names and parents the source has ever reported for one recipient. None of them carries a date."""
+    uei: Uei
+    name: Text
+    alternate_names: list[Text]
+    parents: list[StatedParent]
+
+    @model_validator(mode="after")
+    def distinct(self):
+        ueis = [p.parent_uei for p in self.parents]
+        if len(set(ueis)) != len(ueis) or self.uei in ueis or len(set(self.alternate_names)) != len(self.alternate_names):
+            raise ValueError("Repeated name or parent")
+        return self
+
+
+class FamilyMember(Projected):
+    member_uei: Uei
+    name: Text
+    obligation: Money
+
+
+class RecipientFamily(Projected):
+    """Contract obligations in one calendar year, by recipient, for actions naming one recipient or parent."""
+    family_id: Text
+    searched_uei: Uei
+    year: Annotated[int, Field(ge=2023, le=2025)]
+    source_rows: Annotated[int, Field(ge=0)]
+    stated_total: Money
+    unidentified: Money
+    members: list[FamilyMember]
+
+    @model_validator(mode="after")
+    def complete(self):
+        if self.family_id != f"{self.searched_uei}:{self.year}" or len({m.member_uei for m in self.members}) != len(self.members):
+            raise ValueError("Repeated or misnamed recipient")
+        if self.source_rows < len(self.members) or not self.source_rows and self.unidentified:
+            raise ValueError("More recipients than source rows")
+        # The source rounds each sum, so a cent per row is allowed and no more.
+        if abs(self.stated_total - self.unidentified - sum(m.obligation for m in self.members)) > Decimal("0.01") * max(self.source_rows, 1):
+            raise ValueError("Recipients do not add up to the stated total")
+        return self
+
+
 # type: (source, model, table, key column, order within a batch)
 TYPES = {
     "award_action": ("USAspending", AwardAction, "award_action", "transaction_id", 0),
@@ -287,6 +369,8 @@ TYPES = {
     "fund_code_listing": ("USAspending", FundCodeListing, "fund_code_listing", "fund_code", 0),
     "treasury_account": ("USAspending", TreasuryAccount, "treasury_account", "treasury_account", 0),
     "treasury_account_year": ("USAspending", TreasuryAccountYear, "treasury_account_year", "account_year_id", 0),
+    "recipient_profile": ("USAspending", RecipientProfile, "recipient_profile", "uei", 0),
+    "recipient_family": ("USAspending", RecipientFamily, "recipient_family", "family_id", 0),
     "law_text": ("GovInfo", LawText, "law_text", "law_id", 0),
     "enacted_law": ("Congress", EnactedLaw, "enacted_law", "law_id", 0),
     "lda_filing": ("LDA", LdaFiling, "lda_filing", "filing_uuid", 0),
@@ -302,6 +386,9 @@ CHILDREN = {
     "award_window": {"transactions": ("award_window_action", lambda v: v.model_dump())},
     "award_funding": {"lines": ("award_funding_line", lambda v: v.model_dump()),
                       "fund_codes": ("award_fund_code", lambda v: v.model_dump())},
+    "recipient_profile": {"alternate_names": ("recipient_alternate_name", lambda v: dict(name=v)),
+                          "parents": ("recipient_parent", lambda v: v.model_dump())},
+    "recipient_family": {"members": ("recipient_family_member", lambda v: v.model_dump())},
     "fund_code": {"laws": ("fund_code_law", lambda v: v.model_dump())},
     "fund_code_listing": {"accounts": ("fund_code_account", lambda v: v.model_dump())},
     "law_text": {"provisions": ("law_provision", lambda v: v.model_dump())},

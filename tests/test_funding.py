@@ -105,7 +105,7 @@ class FundingCaptureTests(TestCase):
     def test_identical_rows_are_added_not_deduplicated(self):
         def twice(url, page):
             if url == spending.FUNDING:
-                page["results"].append(dict(page["results"][0]))
+                page["results"].insert(0, dict(page["results"][0]))
 
         def research(capture):
             return next(Decimal(l["obligation"]) for l in by_type(capture, "award_funding")[0]["lines"] if l["program_activity_code"] == "0001")

@@ -1,6 +1,9 @@
 import {useEffect,useState} from "react"
 import {ChainPanel} from "./chains"
 import {Explorer} from "./explorer"
+import {openCases,SaveButton} from "./cases"
+import {held} from "./casefile"
+import {Workspace} from "./workspace"
 
 export type Meta = {dataset:"synthetic"|"production",notice:string,years:number[],
   sources:{source:string,runs:number,last_success:string,records:number}[],
@@ -21,6 +24,10 @@ type Appropriation = {law_id:string,provision_key:string,law_title:string,enacte
   excerpt:string,amount:string,first_year:number,last_year:number|null,treasury_account:string,federal_account:string,account_title:string,
   budgetary_resources:string|null,crosswalk_url:string,crosswalk_locator:string,text_url:string}
 type Appropriations = {fiscal_year:number,appropriations:Appropriation[],accounts:{federal_account:string,account_title:string,linked:boolean}[]}
+type Origin = {public_url:string,retrieved_at:string,payload_sha256:string}
+type Recipient = Partial<Origin> & {uei:string,name:string,relations:string[],status:string,actions:number,loaded:string,stated:string|null,difference:string|null,days:number,days_covered:number}
+type Family = Origin & {searched_uei:string,name:string,has_unidentified:boolean,members:number,standings:{standing:string,recipients:number,obligation:string|null}[]}
+type Recipients = {year:number,notice:string,recipients:Recipient[],families:Family[]}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
 
 const metrics:[Key,string,string][] = [
@@ -28,6 +35,8 @@ const metrics:[Key,string,string][] = [
   ["lobbying","Lobbying expenses","In-house expenses, latest amendment"],
   ["contributions","Affiliated PAC giving","PAC-to-committee, memo entries removed"]
 ]
+const views=["Overview","Influence Explorer","Investigations"] as const
+const item:Record<Key,string> = {obligations:"action",lobbying:"report",contributions:"contribution"}
 const sectors = ["Defense","Healthcare","Technology","Energy"]
 const format = (n:string|number|null,compact=false) => n===null?"No data":new Intl.NumberFormat("en-US",
   {style:"currency",currency:"USD",...(compact?{notation:"compact",maximumFractionDigits:2}:{})} as Intl.NumberFormatOptions).format(+n)
@@ -88,13 +97,6 @@ function Accounts({data,year}:{data:Funding,year:number}){
       {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p></>
 }
 
-export const held:Record<string,string> = {linked:"Linked to one enacted law",no_law_named:"Code names no law, such as ordinary annual funding",no_code:"No fund code recorded",
-  ambiguous_law:"Code names several laws",awaiting_review:"Awaiting review of the law's text",review_outdated:"Source changed since review",rejected:"Link rejected by a reviewer",
-  outside_period:"Reported before the law or account began",law_not_verified:"Enactment not confirmed",code_not_loaded:"Code list not loaded",
-  code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records",reviewer_not_authenticated:"Earlier approval must be repeated by an authenticated reviewer",
-  funding_contested:"Source gave conflicting funding records",recipient_mismatch:"Actions and funding name different recipients",award_unreconciled:"Award's lines do not match its stated total",
-  outside_mapping:"Recipient not approved for this organization on that date",no_current_action:"Award has no usable contract action"}
-
 function LawTable({data,year}:{data:Laws,year:number}){
   return <><p>A reviewed fund code links reported award obligations to one enacted law. The amount is what the agency reported for the award, not the amount appropriated by a particular section. It does not show why an award was made.</p>
     {data.laws.length?<div className="scroll"><table><thead><tr><th>Law</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th>Obligations reported in FY {year}</th><th>Law text</th></tr></thead>
@@ -102,7 +104,7 @@ function LawTable({data,year}:{data:Laws,year:number}){
         <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code} · {l.designation}</td><td>{l.awards}</td><td>{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed link to a law for this fiscal year.</p>}
     {data.status.length>0&&<><h3>All account funding by whether a law can be named</h3>{[...data.status].sort((a,b)=>+(b.status==="linked")-+(a.status==="linked")).map(s=>
-      <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{usd(s.obligation)}</b></div>)}</>}</>
+      <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>)}</>}</>
 }
 
 function AppropriationTable({data,year}:{data:Appropriations,year:number}){
@@ -118,40 +120,70 @@ function AppropriationTable({data,year}:{data:Appropriations,year:number}){
     {rest.length>0&&<p>No reviewed appropriation for {rest.map(a=>`${a.account_title} (${a.federal_account})`).join(", ")}.</p>}</>
 }
 
+const relations:Record<string,string> = {same_entity:"Same entity",subsidiary:"Subsidiary"}
+const standings:[string,string][] = [["counted","Counted for this organization"],["part_year","Approved for part of the year"],["undecided","Awaiting a decision, not counted"],
+  ["elsewhere","Approved for another organization"],["rejected","Reviewed and left out"]]
+function verdict(r:Recipient):[string,string]{
+  if(r.status==="matches")return ["","Matches the source total"]
+  if(r.status==="differs")return ["doubtful","Differs from the source total"]
+  if(r.status==="incomplete")return ["assumed",`Not comparable: ${r.days_covered} of ${r.days} days captured`]
+  return ["assumed",r.status==="part_year"?"Not comparable: approved for part of the year":"No source total loaded"]
+}
+const Cite = ({o}:{o:Partial<Origin>}) => o.public_url?<><Link url={o.public_url}/><br/><span title={o.payload_sha256}>Retrieved {o.retrieved_at?.slice(0,10)}</span></>:<>—</>
+
+/** Checks each approved recipient against the total the source states, and shows how much of its family was reviewed. */
+function RecipientPanel({data,year}:{data:Recipients,year:number}){
+  return <><p>Each total is compared with the one USAspending states for the same recipient and calendar year through a separate search.</p>
+    {data.recipients.length?<div className="scroll"><table aria-label="Recipient totals"><thead><tr><th>Recipient</th><th>Loaded obligations</th><th>USAspending total</th><th>Difference</th><th>Result</th><th>Evidence</th></tr></thead>
+      <tbody>{data.recipients.map(r=>{const [tone,text]=verdict(r),compared=r.status==="matches"||r.status==="differs"
+        return <tr key={r.uei}><td>{r.name}<br/><span>{r.uei} · {r.relations.map(v=>relations[v]??v).join(", ")}</span></td><td>{usd(r.loaded)}</td><td>{r.stated===null?"—":usd(r.stated)}</td>
+          <td>{compared?usd(r.difference):"—"}</td><td><span className={`match ${tone}`}>{text}</span></td><td><Cite o={r}/></td></tr>})}</tbody></table></div>
+      :<p>No approved contract recipient for this year.</p>}
+    {data.families.map(f=><section className="family" key={f.searched_uei}><h3>Recipients returned by the search for {f.name}, {year}</h3>
+      <p>{f.members} {f.members===1?"recipient":"recipients"} · <Link url={f.public_url}/></p>
+      {standings.map(([k,label])=>{const s=f.standings.find(v=>v.standing===k)
+        return s&&<div className="pair" key={k}><span>{label} · {s.recipients}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>})}
+      {f.has_unidentified&&<div className="pair"><span>No identifier in the source</span><b>Withheld</b></div>}</section>)}
+    <p>{data.notice}{data.families.length>1&&" The groups above can overlap, so they are never added."}</p></>
+}
+
 export function Live({meta}:{meta:Meta}){
   const [year,Y]=useState(2025),[sector,S]=useState(""),[metric,M]=useState<Key>("obligations")
-  const [focus,F]=useState(""),[explore,E]=useState(false)
+  const [focus,F]=useState(""),[view,V]=useState<typeof views[number]>("Overview"),explore=view==="Influence Explorer",overview=view==="Overview"
+  useEffect(()=>openCases(meta.dataset),[meta.dataset])
   const scope=sector&&`&sector=${sector}`
   const orgs=useApi<Org[]>(`/api/organizations?year=${year}${scope}`)
   const totals=useApi<Totals>(`/api/totals?year=${year}${scope}`)
   const before=useApi<Totals>(year>2023?`/api/totals?year=${year-1}${scope}`:null)
   const list=[...orgs.data??[]].sort((a,b)=>+(b[metric]??-Infinity)-+(a[metric]??-Infinity))
   const org=list.find(o=>o.org_id===focus)??list[0]
-  const quarters=useApi<Quarter[]>(org&&!explore?`/api/organizations/${org.org_id}/quarters`:null)
-  const records=useApi<Rec[]>(org&&!explore?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
-  const coverage=useApi<Coverage[]>(org&&!explore?`/api/organizations/${org.org_id}/coverage`:null)
-  const funding=useApi<Funding>(org&&!explore?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
-  const laws=useApi<Laws>(org&&!explore?`/api/organizations/${org.org_id}/laws?fiscal_year=${year}`:null)
-  const enacted=useApi<Appropriations>(org&&!explore?`/api/organizations/${org.org_id}/appropriations?fiscal_year=${year}`:null)
+  const quarters=useApi<Quarter[]>(org&&overview?`/api/organizations/${org.org_id}/quarters`:null)
+  const records=useApi<Rec[]>(org&&overview?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
+  const coverage=useApi<Coverage[]>(org&&overview?`/api/organizations/${org.org_id}/coverage`:null)
+  const recipients=useApi<Recipients>(org&&overview?`/api/organizations/${org.org_id}/recipients?year=${year}`:null)
+  const funding=useApi<Funding>(org&&overview?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
+  const laws=useApi<Laws>(org&&overview?`/api/organizations/${org.org_id}/laws?fiscal_year=${year}`:null)
+  const enacted=useApi<Appropriations>(org&&overview?`/api/organizations/${org.org_id}/appropriations?fiscal_year=${year}`:null)
   const now=coverage.data?.find(c=>c.year===year),extent=now&&covered(now,metric)
   const label=metrics.find(m=>m[0]===metric)![1]
   const max=Math.max(1,...list.map(o=>+(o[metric]??0)))
-  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error??laws.error??enacted.error
+  const error=orgs.error??totals.error??before.error??quarters.error??records.error??coverage.error??funding.error??laws.error??enacted.error??recipients.error
   return <>
     <header><div><strong><i>▥</i> Fiscal<span>IQ</span></strong><nav>
-      {["Overview","Influence Explorer"].map((s,i)=><button key={s} aria-pressed={explore===!!i} onClick={()=>E(!!i)}>{s}</button>)}
+      {views.map(s=><button key={s} aria-pressed={view===s} onClick={()=>V(s)}>{s}</button>)}
     </nav><small>US FEDERAL &nbsp; / &nbsp; USD</small></div></header>
     <main>
       {meta.dataset==="synthetic"
         ?<aside><b>FICTIONAL DATABASE</b> Every name, record and amount is simulated. Served by the FiscalIQ API.</aside>
         :<aside><b>PUBLIC RECORDS</b> Only human-approved entities are included. Coverage is partial. See the exclusions below.</aside>}
-      <section className="heading"><div><small>FEDERAL OVERSIGHT &nbsp; / &nbsp; CY {year}</small><h1>{explore?"Influence Explorer":"Funding overview"}</h1></div>
+      <section className="heading"><div><small>FEDERAL OVERSIGHT &nbsp; / &nbsp; CY {year}</small><h1>{overview?"Funding overview":view}</h1></div>
       <div className="filters"><label>Sector<select value={sector} onChange={e=>S(e.target.value)}><option value="">All sectors</option>{sectors.map(v=><option key={v}>{v}</option>)}</select></label>
       <label>Calendar year<select value={year} onChange={e=>Y(+e.target.value)}>{meta.years.map(v=><option key={v}>{v}</option>)}</select></label></div></section>
       {error&&<p role="alert" className="problem">Some data could not be loaded. {error}</p>}
       {orgs.data&&!list.length&&<article>No approved organizations match this selection.</article>}
       {org&&explore&&<Explorer orgs={list} org={org.org_id} year={year} onOrg={F}/>}
-      {org&&!explore&&<><section className="metrics">
+      {view==="Investigations"&&<Workspace orgs={list} org={org?.org_id??""} onOrg={F}/>}
+      {org&&overview&&<><section className="metrics">
         {metrics.map(([k,name,sub])=>{
           const n=totals.data?.[k],p=before.data?.[k]
           return <button key={k} aria-pressed={metric===k} onClick={()=>M(k)}>
@@ -171,14 +203,17 @@ export function Live({meta}:{meta:Meta}){
           {metric==="contributions"&&now&&(now.pac_reports_without_refund_data>0?<p>Refund totals are missing for {now.pac_reports_without_refund_data} reports.</p>
             :+(now.pac_refunds_reported??0)>0&&<p>The PAC also reported {usd(now.pac_refunds_reported)} in refunds of earlier contributions. Refunds are not subtracted, because reports do not say which contribution was returned.</p>)}
           {metric==="lobbying"&&org.outside_income&&<p>Outside firms separately reported {usd(org.outside_income)} in income from this client. In-house totals can already include those payments, so the two are never added.</p>}
-          <button className="cta" onClick={()=>{F(org.org_id);E(true)}}>Explore connections →</button>
+          <button className="cta" onClick={()=>{F(org.org_id);V("Influence Explorer")}}>Explore connections →</button>
         </article>
       </section>
       <article className="records"><small>SOURCE RECORDS</small><h2>{org.name} · {label} · {year}</h2>
         {records.data&&(records.data.length?<div className="scroll"><table><thead><tr><th>Date</th><th>Record</th><th>Detail</th><th>Amount</th><th>Evidence</th></tr></thead>
-          <tbody>{records.data.map(r=><tr key={r.id}><td className="date">{r.on_date}</td><td>{r.id}</td><td>{r.detail}</td><td>{usd(r.amount)}</td><td><Link url={r.public_url}/></td></tr>)}</tbody></table>
+          <tbody>{records.data.map(r=><tr key={r.id}><td className="date">{r.on_date}</td><td>{r.id}</td><td>{r.detail}</td><td>{usd(r.amount)}</td><td><Link url={r.public_url}/><SaveButton item={`${org.org_id}|${item[metric]}|${r.id}`} name={r.id}/></td></tr>)}</tbody></table>
           {records.data[0].total_records>records.data.length&&<p>Showing {records.data.length} of {records.data[0].total_records} records.</p>}</div>
           :<p>No records for this measure and year.</p>)}
+      </article>
+      <article className="records recipients"><small>CONTRACT RECIPIENTS &nbsp; / &nbsp; CY {year}</small><h2>Who received the contracts, and what was reviewed</h2>
+        {recipients.data&&<RecipientPanel data={recipients.data} year={year}/>}
       </article>
       <article className="records funding"><small>PROGRAM FUNDING &nbsp; / &nbsp; FISCAL YEAR {year}</small><h2>Federal accounts behind the awards</h2>
         {funding.data&&<Accounts data={funding.data} year={year}/>}
