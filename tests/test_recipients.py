@@ -271,7 +271,7 @@ class RecipientApiTests(ApiCase):
         body = response.json()
         self.assertEqual([(r["name"], r["status"], r["difference"]) for r in body["recipients"]], [("MERIDIAN VALE", "matches", "0.00")])
         family, = body["families"]
-        self.assertEqual(sum(Decimal(s["obligation"]) for s in family["standings"]), Decimal(family["stated_total"]))
+        self.assertEqual(next(s["obligation"] for s in family["standings"] if s["standing"] == "counted"), body["recipients"][0]["stated"])
         self.assertEqual({s["standing"]: s["recipients"] for s in family["standings"]}, dict(counted=1, undecided=1, rejected=1))
         for hidden in (UNIT, REFUSED, "INSTRUMENTS", "Valve"):
             self.assertNotIn(hidden.lower(), response.text.lower())
@@ -282,9 +282,37 @@ class RecipientApiTests(ApiCase):
             body = self.client.get("/api/graph", params=dict(type="recipient", id=uei, year=year)).json()
             return [e for e in body["edges"] if e["kind"] == "stated_parent"]
         edge, = edges("TESTUEI00007", 2024)
-        self.assertEqual((edge["dst_id"], edge["basis"], edge["amount"]), ("TESTUEI00008", "documented", None))
+        self.assertEqual((edge["dst_id"], edge["basis"], edge["amount"]), ("TESTUEI00008", "inferred", None))
         self.assertEqual(edges(LEAD, 2024), [])
         proof = self.client.get("/api/evidence", params=dict(src_type="recipient", src_id="TESTUEI00007", dst_type="recipient",
                                                              dst_id="TESTUEI00008", kind="stated_parent", year=2024)).json()
         self.assertEqual(len(proof), 1)  # One year's listing, not all three.
-        self.assertIn("in 2024 contract obligations", proof[0]["rationale"])
+        self.assertIn("2024 USAspending search", proof[0]["rationale"])
+        self.assertIn("does not establish ownership", proof[0]["rationale"])
+
+    def test_partial_approval_cannot_expose_annual_amount_or_graph_edge(self):
+        with db.connect(self.dsn) as conn:
+            entities.decide(conn, scheme="uei", identifier=UNIT, org_id="meridian-vale", decision="approved",
+                            relation="subsidiary", valid_from=date(2024, 7, 1), valid_to=date(2024, 12, 31), **WHY)
+        body = self.client.get("/api/organizations/meridian-vale/recipients?year=2024").json()
+        unit = next(r for r in body["recipients"] if r["uei"] == UNIT)
+        self.assertEqual((unit["status"], unit["stated"], unit["difference"]), ("part_year", None, None))
+        groups = next(f["standings"] for f in body["families"] if f["searched_uei"] == LEAD)
+        self.assertIsNone(next(s["obligation"] for s in groups if s["standing"] == "part_year"))
+        graph = self.client.get("/api/graph", params=dict(type="recipient", id=LEAD, year=2024)).json()
+        self.assertFalse(any(e["kind"] == "stated_parent" for e in graph["edges"]))
+
+    def test_family_exclusions_cannot_be_recovered_by_subtraction(self):
+        family, = self.client.get("/api/organizations/meridian-vale/recipients?year=2024").json()["families"]
+        self.assertNotIn("stated_total", family)
+        self.assertNotIn("unidentified", family)
+        for row in family["standings"]:
+            self.assertEqual(row["obligation"] is None, row["standing"] != "counted")
+
+    def test_missing_identity_is_not_a_zero_balance(self):
+        with db.connect(self.dsn) as conn:
+            conn.execute("UPDATE recipient_family SET unidentified=5 WHERE searched_uei=%s AND year=2024", (LEAD,))
+            conn.execute("DELETE FROM recipient_family_member WHERE family_id=%s AND member_uei=%s", (LEAD + ":2024", LEAD))
+            self.assertEqual(reconcile.recipient_year_differences(conn), [])
+        row, = self.client.get("/api/organizations/meridian-vale/recipients?year=2024").json()["recipients"]
+        self.assertEqual((row["status"], row["stated"], row["difference"]), ("no_total", None, None))

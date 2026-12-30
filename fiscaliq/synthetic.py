@@ -147,7 +147,7 @@ def _families(url, body=None):
         if body:
             return json.dumps(dict(page_metadata=dict(hasNext=False), results=[dict(id=f"sim-{n}-C", uei=uei(n), recipient_level="C", name=_named(n))])).encode()
         parents = [uei(p) for p in (n, _parent(n)) if p]
-        return json.dumps(dict(uei=uei(n), name=_named(n).upper(), alternate_names=[_named(n).upper() + " DIVISION"], business_types=["category_business"],
+        return json.dumps(dict(uei=uei(n), name=_named(n).upper(), alternate_names=[_named(n).upper() + " DIVISION"], business_types=["category_business", "corporate_entity_not_tax_exempt"],
                                parents=[dict(parent_uei=p, parent_name=_named(int(p[-5:])).upper()) for p in parents],
                                location=dict(address_line1="DISCARDED"))).encode()
     n, year = int(body["filters"]["recipient_search_text"][0][-5:]), int(body["filters"]["time_period"][0]["start_date"][:4])

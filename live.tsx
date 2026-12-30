@@ -26,7 +26,7 @@ type Appropriation = {law_id:string,provision_key:string,law_title:string,enacte
 type Appropriations = {fiscal_year:number,appropriations:Appropriation[],accounts:{federal_account:string,account_title:string,linked:boolean}[]}
 type Origin = {public_url:string,retrieved_at:string,payload_sha256:string}
 type Recipient = Partial<Origin> & {uei:string,name:string,relations:string[],status:string,actions:number,loaded:string,stated:string|null,difference:string|null,days:number,days_covered:number}
-type Family = Origin & {searched_uei:string,name:string,stated_total:string,unidentified:string,members:number,standings:{standing:string,recipients:number,obligation:string}[]}
+type Family = Origin & {searched_uei:string,name:string,has_unidentified:boolean,members:number,standings:{standing:string,recipients:number,obligation:string|null}[]}
 type Recipients = {year:number,notice:string,recipients:Recipient[],families:Family[]}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
 
@@ -104,7 +104,7 @@ function LawTable({data,year}:{data:Laws,year:number}){
         <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code} · {l.designation}</td><td>{l.awards}</td><td>{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed link to a law for this fiscal year.</p>}
     {data.status.length>0&&<><h3>All account funding by whether a law can be named</h3>{[...data.status].sort((a,b)=>+(b.status==="linked")-+(a.status==="linked")).map(s=>
-      <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{usd(s.obligation)}</b></div>)}</>}</>
+      <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>)}</>}</>
 }
 
 function AppropriationTable({data,year}:{data:Appropriations,year:number}){
@@ -139,11 +139,11 @@ function RecipientPanel({data,year}:{data:Recipients,year:number}){
         return <tr key={r.uei}><td>{r.name}<br/><span>{r.uei} · {r.relations.map(v=>relations[v]??v).join(", ")}</span></td><td>{usd(r.loaded)}</td><td>{r.stated===null?"—":usd(r.stated)}</td>
           <td>{compared?usd(r.difference):"—"}</td><td><span className={`match ${tone}`}>{text}</span></td><td><Cite o={r}/></td></tr>})}</tbody></table></div>
       :<p>No approved contract recipient for this year.</p>}
-    {data.families.map(f=><section className="family" key={f.searched_uei}><h3>Contracts naming {f.name} as recipient or parent, {year}</h3>
-      <p>{f.members} {f.members===1?"recipient":"recipients"} · {usd(f.stated_total)} · <Link url={f.public_url}/></p>
+    {data.families.map(f=><section className="family" key={f.searched_uei}><h3>Recipients returned by the search for {f.name}, {year}</h3>
+      <p>{f.members} {f.members===1?"recipient":"recipients"} · <Link url={f.public_url}/></p>
       {standings.map(([k,label])=>{const s=f.standings.find(v=>v.standing===k)
-        return s&&<div className="pair" key={k}><span>{label} · {s.recipients}</span><b>{usd(s.obligation)}</b></div>})}
-      {+f.unidentified!==0&&<div className="pair"><span>No identifier in the source</span><b>{usd(f.unidentified)}</b></div>}</section>)}
+        return s&&<div className="pair" key={k}><span>{label} · {s.recipients}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>})}
+      {f.has_unidentified&&<div className="pair"><span>No identifier in the source</span><b>Withheld</b></div>}</section>)}
     <p>{data.notice}{data.families.length>1&&" The groups above can overlap, so they are never added."}</p></>
 }
 

@@ -1,12 +1,12 @@
 """Names and stated parents of contract recipients, and yearly contract totals across a corporate family.
 
-USAspending records a parent on every contract action, so a recipient's parent can differ from one year to the
-next. A recipient's profile lists every parent it ever had, without dates. The list of a parent's present
-children ignores the year asked for. So only the yearly search says who belonged where, and when.
+Annual searches give dated listings. The source rows do not identify the parent on
+each action. A profile may supply separate, undated parent identifiers.
 
 A stated parent is evidence for a reviewer. It never approves a mapping. Addresses are discarded.
 """
 from decimal import Decimal
+import re
 
 from usaspending import BASE
 
@@ -20,14 +20,24 @@ YEARS = FISCAL_YEARS  # The same three numbers, read here as calendar years.
 PER_PAGE = 100
 MAX_PAGES = 20
 MAX_REQUESTS = 60
-ORGANIZATION = {"category_business", "corporate_entity_not_tax_exempt", "corporate_entity_tax_exempt",
+# A business alone can be a sole proprietorship. Require an organizational form.
+ORGANIZATION = {"corporate_entity_not_tax_exempt", "corporate_entity_tax_exempt",
                 "limited_liability_corporation", "nonprofit", "partnership_or_limited_liability_partnership"}
 # An individual can own a business outright, and then its name is a person's name.
-PERSON = {"individuals", "sole_proprietorship"}
+PERSON = re.compile(r"(?:^|_)(?:individuals?|sole_proprietor(?:s|ships?)?|natural_persons?)(?:_|$)")
 # The same recipient can appear as a child, a parent and on its own. The child's profile lists the parents.
-LEVELS = "CRP"
+LEVELS = ("C", "R", "P")
 # The source adds amounts as floating-point numbers, so its two totals can differ by rounding.
 ROUNDING = Decimal("0.01")
+
+
+def _categories(values):
+    """Normalize machine labels and their display forms before testing for conflicting evidence."""
+    if values is None:
+        return set()
+    require(isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values),
+            "Invalid business types")
+    return {re.sub(r"[^a-z0-9]+", "_", v.casefold()).strip("_") for v in values}
 
 
 def capture_profiles(ueis, transport):
@@ -39,34 +49,45 @@ def capture_profiles(ueis, transport):
         require(UEI.fullmatch(uei), "Invalid UEI")
         body, _ = out.post(SEARCH, dict(keyword=uei, limit=50, page=1))
         require(body["page_metadata"]["hasNext"] is False, "Too many matches for one identifier")
-        found = {}
+        found, types = {}, set()
         for row in body["results"]:
             if row["uei"] == uei:
                 level = row["recipient_level"]
                 require(level in LEVELS and level not in found, "Unexpected recipient level")
-                found[level] = text(row["id"])
+                identifier = text(row["id"])
+                require(re.fullmatch(r"[A-Za-z0-9_-]+", identifier) and identifier not in found.values(),
+                        "Invalid recipient identifier")
+                found[level] = identifier
+                types.update(_categories(row.get("business_types")))
         if not found:
             out.skip("recipient_not_listed")
             continue
-        names, parents, types, first = [], {}, set(), None
+        names, parents, first = [], set(), None
         for level in sorted(found, key=LEVELS.index):
             detail, page = out.get(f"{SEARCH}{found[level]}/", dict(year="all"))
-            require(detail["uei"] == uei, "Unexpected recipient")
+            require(detail["uei"] == uei and detail.get("recipient_level", level) == level, "Unexpected recipient")
+            categories = _categories(detail["business_types"])
+            types.update(categories)
+            if not categories & ORGANIZATION:
+                continue  # Another level's categories do not establish the origin of these names.
             first = page if first is None else first
-            types |= set(detail["business_types"] or [])
-            names += [text(n) for n in [detail["name"], *(detail["alternate_names"] or [])]]
+            aliases = detail["alternate_names"]
+            require(aliases is None or isinstance(aliases, list), "Invalid alternate names")
+            names += [text(n) for n in [detail["name"], *(aliases or [])]]
             for parent in detail["parents"] or []:
-                if parent["parent_uei"] is None or not parent["parent_name"]:
+                if parent["parent_uei"] is None:
                     out.skip("parent_without_identifier")
                 elif parent["parent_uei"] != uei:
                     require(UEI.fullmatch(parent["parent_uei"]), "Invalid parent")
-                    parents.setdefault(parent["parent_uei"], text(parent["parent_name"]))
-        if types & PERSON or not types & ORGANIZATION:
+                    # A child's evidence cannot establish its parent's legal form. Keep the
+                    # relationship, using the identifier in the legacy required name field.
+                    parents.add(parent["parent_uei"])
+        if not names or any(PERSON.search(t) for t in types):
             out.skip("organization_status_unresolved")  # Nothing about this recipient is kept.
             continue
         out.add("recipient_profile", uei, first, dict(
             uei=uei, name=names[0], alternate_names=sorted(set(names[1:]) - {names[0]}),
-            parents=[dict(parent_uei=k, parent_name=v) for k, v in sorted(parents.items())]))
+            parents=[dict(parent_uei=k, parent_name=k) for k in sorted(parents)]))
     return out.result()
 
 
@@ -99,8 +120,8 @@ def capture_families(wanted, transport):
                 require(UEI.fullmatch(row["uei"]), "Invalid member")
                 require(row["recipient_id"] and row["recipient_id"] not in seen, "A recipient moved between pages")
                 seen.add(row["recipient_id"])
-                member = members.setdefault(row["uei"], [text(row["name"]), Decimal(0)])
-                member[1] += amount
+                # Family listings establish amounts, not the member's organization status.
+                members[row["uei"]] = members.get(row["uei"], Decimal(0)) + amount
             if not meta["hasNext"]:
                 break
         else:
@@ -108,13 +129,13 @@ def capture_families(wanted, transport):
         body, _ = out.post(TOTAL, dict(group="calendar_year", filters=filters))
         periods = body["results"]
         require(len(periods) == 1 and str(periods[0]["time_period"]["calendar_year"]) == str(year), "Unexpected period")
-        stated, listed = Decimal(money(periods[0]["aggregated_amount"])), unidentified + sum(m[1] for m in members.values())
+        stated, listed = Decimal(money(periods[0]["aggregated_amount"])), unidentified + sum(members.values())
         require(abs(stated - listed) <= ROUNDING * max(rows, 1), "Recipients do not add up to the stated total")
         key = f"{uei}:{year}"
         out.add("recipient_family", key, first, dict(
             family_id=key, searched_uei=uei, year=year, source_rows=rows, stated_total=money(stated),
             unidentified=money(unidentified),
-            members=[dict(member_uei=k, name=name, obligation=money(amount)) for k, (name, amount) in sorted(members.items())]))
+            members=[dict(member_uei=k, name=k, obligation=money(amount)) for k, amount in sorted(members.items())]))
     return out.result()
 
 

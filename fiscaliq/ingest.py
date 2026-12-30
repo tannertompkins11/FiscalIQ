@@ -255,7 +255,7 @@ def _entities(kind, native, values, name, record):
     if kind == "fec_committee":
         return [("fec_committee", native, values["name"], True)]
     if kind == "recipient_profile":
-        return [("uei", native, record.name, True), *(("uei", p.parent_uei, p.parent_name, False) for p in record.parents)]
+        return [("uei", native, record.name, True), *(("uei", p.parent_uei, None, False) for p in record.parents)]
     if kind == "recipient_family":
-        return [("uei", record.searched_uei, None, True), *(("uei", m.member_uei, m.name, False) for m in record.members)]
+        return [("uei", record.searched_uei, None, True), *(("uei", m.member_uei, None, False) for m in record.members)]
     return []

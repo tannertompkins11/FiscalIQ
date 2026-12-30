@@ -423,7 +423,9 @@ def recipient_years(conn):
             windows.setdefault(r["recipient_uei"], []).append((r["start_date"], r["end_date"] + timedelta(days=1)))
     for a in _actions(conn, contested).to_dict("records"):
         loaded.setdefault((a["recipient_uei"], a["action_date"].year), []).append((a["action_date"], int(a["obligation"] * 100)))
-    stated = {k: members.get(k[0], 0) for k, members in _family_rows(conn, contested).items()}
+    empty = {(r["searched_uei"], r["year"]) for r in conn.execute(
+        "SELECT searched_uei, year FROM recipient_family WHERE source_rows=0 AND stated_total=0")}
+    stated = {k: 0 if k in empty else members.get(k[0]) for k, members in _family_rows(conn, contested).items()}
     result = {}
     for (org, uei), spans in held.items():
         for year in (2023, 2024, 2025):
@@ -433,7 +435,7 @@ def recipient_years(conn):
             whole = (_year(year)[1] - _year(year)[0]).days
             covered = _days(windows.get(uei, ()), year)
             cents = sum(c for day, c in loaded.get((uei, year), ()) if day.toordinal() in approved)
-            total = stated.get((uei, year))
+            total = stated.get((uei, year)) if len(approved) == whole else None
             status = ("part_year" if len(approved) < whole else "no_total" if total is None else "incomplete" if len(covered) < whole
                       else "matches" if abs(cents - total) <= 1 else "differs")
             result[org, uei, year] = status, cents, total, len(covered & approved)

@@ -39,6 +39,8 @@ with sync_playwright() as p:
     page.locator(".laws tbody tr", has_text="Simulated Appropriations Act").wait_for()
     who.get_by_text("Matches the source total").wait_for()
     assert "Awaiting a decision, not counted · 1" in who.inner_text() and "INSTRUMENTS" not in who.inner_text().upper()
+    assert who.get_by_text("Withheld", exact=True).count() == 2
+    assert "does not establish ownership" in who.inner_text()
     if SHOTS:
         who.screenshot(path=f"{SHOTS}/recipients.png")
     # Enacted amounts are shown for the whole account and never attributed to an award.

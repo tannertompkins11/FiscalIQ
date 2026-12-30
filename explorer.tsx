@@ -15,7 +15,7 @@ const types:Record<string,string> = {organization:"Organization",recipient:"Cont
   agency:"Awarding agency",issue:"Lobbying issue",bill:"Bill",congressional_committee:"Congressional committee",award:"Contract award",federal_account:"Federal account",law:"Enacted law"}
 const kinds:Record<string,string> = {same_entity:"is the same entity as",subsidiary:"owns",connected_pac:"is connected to",contract_obligation:"received obligations from",
   reported_issue:"reported lobbying on",cited_bill:"lobbying reports cite",referred_to:"was referred to",pac_contribution:"contributed to",
-  holds_award:"holds",account_funding:"was funded by",became_law:"became",law_account:"is cited by a fund code on",law_funding:"reported a fund code citing",appropriation:"appropriated money to",stated_parent:"was recorded as the parent of"}
+  holds_award:"holds",account_funding:"was funded by",became_law:"became",law_account:"is cited by a fund code on",law_funding:"reported a fund code citing",appropriation:"appropriated money to",stated_parent:"returned a search match for"}
 const W=178,H=46,COL=286,ROW=58
 const nodeKey=(type:string,id:string)=>type+"|"+id
 const src=(e:Edge)=>nodeKey(e.src_type,e.src_id),dst=(e:Edge)=>nodeKey(e.dst_type,e.dst_id)
