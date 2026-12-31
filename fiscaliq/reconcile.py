@@ -82,9 +82,60 @@ def _current_reports(conn, contested, held):
                         columns=["committee_id", "file_number", "contributions_reported"])
 
 
+def _controls(conn, contested):
+    """{award: {account: cents}} from the source's own totals, where nothing contradicts them."""
+    found = {r["award_id"]: {} for r in conn.execute("SELECT award_id, evidence FROM award_funding_control") if r["evidence"] not in contested}
+    for r in conn.execute("SELECT * FROM award_control_account"):
+        if r["award_id"] in found:
+            found[r["award_id"]][r["federal_account"]] = int(r["obligation"] * 100)
+    return found
+
+
+def control_failures(conn):
+    """{award: reason} for awards whose lines the source's own totals contradict, or cannot vouch for."""
+    controls, lines, pages = _controls(conn, _contested(conn)), {}, {}
+    for r in conn.execute("SELECT award_id, federal_account, obligation FROM award_funding_line"):
+        _add(lines.setdefault(r["award_id"], {}), r["federal_account"], r)
+    for r in conn.execute("SELECT evidence, page_id FROM funding_line_source"):
+        pages.setdefault(r["evidence"], set()).add(r["page_id"])
+    result = {}
+    for award in conn.execute("SELECT award_id, evidence FROM award_funding").fetchall():
+        key, stated = award["award_id"], controls.get(award["award_id"])
+        if stated is None:
+            if len(pages.get(award["evidence"], ())) > 1:
+                result[key] = "control_missing"
+        elif any(lines.get(key, {}).get(a, 0) != stated.get(a, 0) for a in lines.get(key, {}).keys() | stated.keys()):
+            result[key] = "control_differs"
+    return result
+
+
+def scopes(conn):
+    """{award: (scope, uncoded control, coded, uncoded)} in cents, from the lines and the two stated totals."""
+    contested, failed, parts, result = _contested(conn), control_failures(conn), {}, {}
+    controls = _controls(conn, contested)
+    for r in conn.execute("SELECT award_id, fund_code, obligation FROM award_funding_line"):
+        _add(parts, (r["award_id"], r["fund_code"] is not None), r)
+    for award in conn.execute("SELECT award_id, account_obligation, evidence FROM award_funding"):
+        key = award["award_id"]
+        if key not in controls or award["evidence"] in contested:
+            continue
+        stated, coded, uncoded = int(award["account_obligation"] * 100), parts.get((key, True), 0), parts.get((key, False), 0)
+        scope = "unproven" if key in failed else "whole" if coded + uncoded == stated else "coded_only" if coded == stated else "differs"
+        result[key] = scope, sum(controls[key].values()) - stated, coded, uncoded
+    return result
+
+
+def control_differences(conn):
+    """Awards that the views hold, or whose stated total they explain, differently from this calculation."""
+    held = {(r["award_id"],): r["reason"] for r in conn.execute("SELECT * FROM funding_control_failure")}
+    scope = {(r["award_id"], "scope"): (r["scope"], int(r["uncoded_control"] * 100), int(r["coded"] * 100), int(r["uncoded"] * 100))
+             for r in conn.execute("SELECT * FROM award_funding_scope")}
+    return _unequal(held, {(k,): v for k, v in control_failures(conn).items()}) + _unequal(scope, {(k, "scope"): v for k, v in scopes(conn).items()})
+
+
 def _funding_rows(conn):
     """Usable funding lines with their owner, without the SQL views."""
-    contested = _contested(conn)
+    contested, unproven = _contested(conn), control_failures(conn)
     maps = [m for m in _approvals(conn) if m["scheme"] == "uei"]
 
     def owner(uei, day):
@@ -100,7 +151,7 @@ def _funding_rows(conn):
     for row in conn.execute("SELECT * FROM award_funding_line"):
         lines.setdefault(row["award_id"], []).append(row)
     for award in conn.execute("SELECT * FROM award_funding").fetchall():
-        if recipients.get(award["award_id"]) != {award["recipient_uei"]}:
+        if award["award_id"] in unproven or recipients.get(award["award_id"]) != {award["recipient_uei"]}:
             continue
         rows = lines.get(award["award_id"], [])
         if award["evidence"] in contested or sum(int(r["obligation"] * 100) for r in rows) != int(award["account_obligation"] * 100):
@@ -541,7 +592,7 @@ def export(conn, directory):
         raise ValueError("Export outside the repository")
     if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn) \
             or approval_differences(conn) or citation_differences(conn) or quarter_differences(conn) or related_differences(conn) \
-            or standing_differences(conn) or source_page_differences(conn):
+            or standing_differences(conn) or source_page_differences(conn) or control_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")

@@ -32,6 +32,7 @@ export const held:Record<string,string> = {linked:"Linked to one enacted law",no
   outside_period:"Reported before the law or account began",law_not_verified:"Enactment not confirmed",code_not_loaded:"Code list not loaded",
   code_mismatch:"Award totals per code disagree",account_not_listed:"Account not listed under the code",contested:"Source gave conflicting records",reviewer_not_authenticated:"Earlier approval must be repeated by an authenticated reviewer",
   funding_contested:"Source gave conflicting funding records",recipient_mismatch:"Actions and funding name different recipients",award_unreconciled:"Award's lines do not match its stated total",
+  control_differs:"Lines differ from the source's own account totals",control_missing:"Several pages without a separate total to check them",
   outside_mapping:"Recipient not approved for this organization on that date",no_current_action:"Award has no usable contract action"}
 
 const facts:[keyof Item,string][] = [["org_id","Organization"],["on_date","Date"],["basis","Basis"],["amount","Amount"],["measure","What the amount measures"],["title","Record"],["detail","Detail"],

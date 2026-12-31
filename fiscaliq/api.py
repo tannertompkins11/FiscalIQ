@@ -42,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.9.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.10.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -140,6 +140,18 @@ def funding(conn: Conn, org_id: str, fiscal_year: Year):
         LEFT JOIN award_funding_reconciliation r ON r.award_id = c.award_id AND EXISTS (
           SELECT 1 FROM funding_line l WHERE l.award_id = c.award_id AND l.org_id = %s AND l.fiscal_year = %s)""",
                   (org_id, fiscal_year, fiscal_year, org_id, fiscal_year))[0]
+    # Why the other awards add nothing. Counts only: an amount that failed a check is not offered as a figure.
+    awards["held"] = rows(conn, """WITH traced AS MATERIALIZED (SELECT DISTINCT award_id FROM funding_line WHERE org_id=%(org)s AND fiscal_year=%(year)s),
+          x AS MATERIALIZED (SELECT * FROM funding_control_failure), s AS MATERIALIZED (SELECT * FROM award_funding_scope WHERE scope='coded_only')
+        SELECT reason, count(*) AS awards FROM (
+          SELECT CASE WHEN f.award_id IS NULL THEN 'not_loaded' WHEN r.award_id IS NULL THEN 'disputed' WHEN x.reason IS NOT NULL THEN x.reason
+            WHEN s.award_id IS NOT NULL THEN 'coded_only' WHEN r.difference <> 0 THEN 'award_unreconciled' ELSE 'other_year' END AS reason
+          FROM (SELECT DISTINCT award_id FROM contract_action WHERE org_id=%(org)s
+                AND action_date >= make_date(%(year)s - 1, 10, 1) AND action_date < make_date(%(year)s, 10, 1)) c
+          LEFT JOIN award_funding f USING (award_id) LEFT JOIN award_funding_reconciliation r USING (award_id)
+          LEFT JOIN x USING (award_id) LEFT JOIN s USING (award_id)
+          WHERE NOT EXISTS (SELECT 1 FROM traced t WHERE t.award_id = c.award_id)) h
+        GROUP BY reason ORDER BY awards DESC, reason""", dict(org=org_id, year=fiscal_year))
     return dict(fiscal_year=fiscal_year, accounts=found, coverage=awards)
 
 

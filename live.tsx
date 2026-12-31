@@ -18,7 +18,7 @@ type Coverage = {year:number,contract_days:number|null,contract_days_covered:num
   lobbying_quarters:number,pac_refunds_reported:string|null,pac_reports_without_refund_data:number}
 type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
   awards:number,obligation:string,account_share:string|null}
-type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null}}
+type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null,held:{reason:string,awards:number}[]}}
 type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
   awards:number,obligation:string,text_url:string,locator:string}
 type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
@@ -81,6 +81,9 @@ function covered(c:Coverage,metric:Key){
   return days?{part:(seen??0)<days,text:`${what} cover ${seen??0} of ${days} days.`}:{part:true,text:"No approved identifier for this measure."}
 }
 
+const untraced:Record<string,string> = {not_loaded:"no account funding loaded",disputed:"the source gave conflicting records",coded_only:"the stated total leaves out older rows without a fund code; separate totals confirm both parts, but the award stays out",
+  award_unreconciled:"lines do not match the stated total",control_differs:"lines differ from the source's own account totals",control_missing:"read over several pages without a separate total to check them",other_year:"funding reported in other fiscal years only"}
+
 function Accounts({data,year}:{data:Funding,year:number}){
   const c=data.coverage,gap=c.award_obligation!==null&&c.account_obligation!==null&&+c.award_obligation!==+c.account_obligation
   return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded.</p>
@@ -90,7 +93,8 @@ function Accounts({data,year}:{data:Funding,year:number}){
           <td>{a.program_activity_name??"Not stated"}</td><td>{a.awards}</td><td className="sum">{usd(a.obligation)}</td><td className="sum">{first&&(a.account_share===null?"—":`${a.account_share}%`)}</td></tr>})}</tbody></table></div>
       :<p>No account funding is available for this fiscal year.</p>}
     <p>{c.traced} of {c.awards} {c.awards===1?"award":"awards"} with activity in FY {year} {c.traced===1?"has":"have"} funding lines that match the total stated on the award.
-      {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p></>
+      {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p>
+    {c.held.length>0&&<div className="held-awards"><p>Not counted here:</p><ul>{c.held.map(h=><li key={h.reason}>{h.awards} {h.awards===1?"award":"awards"}: {untraced[h.reason]??h.reason}.</li>)}</ul></div>}</>
 }
 
 function LawTable({data,year}:{data:Laws,year:number}){

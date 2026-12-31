@@ -5,6 +5,8 @@ exercises production code. Totals are derived from the published fixture (pipeli
 tests check the whole path against known answers. Every URL is rewritten to example.invalid.
 """
 from datetime import date, timedelta
+from decimal import Decimal
+from hashlib import sha256
 import json
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -74,7 +76,7 @@ def _actions(n, year):
     return [first, second, net - first - second]
 
 
-def _funding(n, year):
+def _funding(n, year, whole=False):
     """Two real-world quirks: activity is sometimes missing, and one award's lines do not add up."""
     first, second, third = _actions(n, year)
     account = f"999-{n % 3 + 1:04}"
@@ -82,7 +84,7 @@ def _funding(n, year):
     codes = ["XA", "XA", "Q"] if n % 3 else ["XB", "XC", None]
     rows = [(year, 5, first, "0001", "SIMULATED RESEARCH", codes[0]), (year, 9, second, "0002", "SIMULATED OPERATIONS", codes[1]),
             (year + 1, 2, third, None, None, codes[2])]
-    if (n, year) == (4, 2023):
+    if (n, year) == (4, 2023) and not whole:
         rows.pop()
     return [dict(transaction_obligated_amount=amount, gross_outlay_amount=None, federal_account=account,
                  account_title=f"Simulated Account {n % 3 + 1}", program_activity_code=code, program_activity_name=name,
@@ -90,6 +92,24 @@ def _funding(n, year):
             for fy, period, amount, code, name, tag in rows] + [
         dict(transaction_obligated_amount=None, gross_outlay_amount=5, federal_account=account, account_title="Simulated",
              program_activity_code=None, program_activity_name=None, reporting_fiscal_year=year, reporting_fiscal_month=9)]
+
+
+def funding_page(rows, body):
+    """One page as USAspending serves it: ordered by amount, outlay-only rows last, ties in an order of their own on every page."""
+    size, number = body["limit"], body["page"]
+    order = sorted(range(len(rows)), key=lambda n: ((a := rows[n]["transaction_obligated_amount"]) is None, Decimal(str(a or 0)), sha256(f"{size}:{number}:{n}".encode()).digest()))
+    chosen = order[(number - 1) * size:number * size]
+    return dict(results=[rows[n] for n in chosen], page_metadata=dict(page=number, hasNext=number * size < len(rows)))
+
+
+def funding_totals(url, rows, body):
+    """The source's own totals over the same rows: for the whole award, or by federal account."""
+    totals = {}
+    for r in rows:
+        totals[r["federal_account"]] = totals.get(r["federal_account"], 0) + Decimal(str(r["transaction_obligated_amount"] or 0))
+    if url == spending.ROLLUP:
+        return dict(total_transaction_obligated_amount=str(sum(totals.values())), federal_account_count=len(totals))
+    return dict(results=[dict(federal_account=a, total_transaction_obligated_amount=str(v)) for a, v in sorted(totals.items())], page_metadata=dict(page=body["page"], hasNext=False))
 
 
 def _awards(url, body=None):
@@ -105,7 +125,9 @@ def _awards(url, body=None):
         body["results"].reverse()  # Newest first, as requested.
         return json.dumps(body).encode()
     elif url == spending.FUNDING:
-        rows = sorted(_funding(*map(int, body["award_id"].split("_")[-2:])), key=lambda r: (r["reporting_fiscal_year"], r["reporting_fiscal_month"]))  # As requested.
+        return json.dumps(funding_page(_funding(*map(int, body["award_id"].split("_")[-2:])), body)).encode()
+    elif url in (spending.ROLLUP, spending.ACCOUNTS):
+        return json.dumps(funding_totals(url, _funding(*map(int, body["award_id"].split("_")[-2:]), whole=True), body)).encode()
     elif "/federal_accounts/" in url:
         code, year = urlsplit(url).path.split("/")[-2], int(parse_qs(urlsplit(url).query)["fiscal_year"][0])
         k = int(code[-1])
@@ -124,8 +146,9 @@ def _awards(url, body=None):
         for row in _funding(n, year):
             if row["transaction_obligated_amount"] is not None and (tag := row["disaster_emergency_fund_code"]):
                 tagged[tag] = tagged.get(tag, 0) + row["transaction_obligated_amount"]
+        stated = sum(tagged.values()) if (n, year) == (6, 2025) else total  # As the real source does: rows without a code are left out.
         return json.dumps(dict(generated_unique_award_id=award,
-                               account_obligations_by_defc=[dict(code=c, amount=v) for c, v in tagged.items()], total_account_obligation=total,
+                               account_obligations_by_defc=[dict(code=c, amount=v) for c, v in tagged.items()], total_account_obligation=stated,
                                total_obligation=total + (1_000_000 if n == 2 else 0),
                                recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
     return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False))).encode()

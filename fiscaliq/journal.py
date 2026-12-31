@@ -155,17 +155,14 @@ class JournaledCapture(Capture):
         return json.loads(_text(entry["body"])), len(self.pages) - 1
 
     def result(self):
-        """Finish only if the source still shows the same single responses and the same ends of every list.
+        """Finish only if the source gives every saved response again.
 
+        Each response was first read before the last one was saved, and is read again after it. If nothing
+        differs, all of them were true at one moment, unless a change was undone in between. Checking only the
+        ends or the totals would miss two edits that cancel out on a middle page.
         These requests count against the budget too, and each one passed is saved."""
         require(self.at == len(self.saved), "The journal holds responses this capture did not use; start again")
-        ends = {}
-        for number, entry in enumerate(self.saved):
-            request = entry["page"].get("request")
-            listing = _text([entry["page"]["public_url"], {k: v for k, v in (request or {}).items() if k != "page"}])
-            ends[listing] = ends.get(listing, (number,))[0], number
-        wanted = sorted({n for pair in ends.values() for n in pair})
-        for number in wanted:
+        for number in range(len(self.saved)):
             if number in self.checks:
                 continue
             if self.spent == self.budget:
@@ -174,5 +171,5 @@ class JournaledCapture(Capture):
             self.spent += 1
             self.checks[number] = self.rechecked
             self._append(dict(kind="recheck", response=number, checked_at=self.rechecked))
-        return dict(super().result(), checks=dict(sessions=self.sessions, responses=len(self.saved), rechecked=len(wanted),
-                                                 first_recheck=min(self.checks[n] for n in wanted), finished_at=_now()))
+        return dict(super().result(), checks=dict(sessions=self.sessions, responses=len(self.saved), rechecked=len(self.checks),
+                                                 first_recheck=min(self.checks.values(), default=None), finished_at=_now()))

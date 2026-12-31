@@ -274,6 +274,7 @@ def main(argv=None):
                 accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
                 accounts += reconcile.quarter_differences(conn) + reconcile.related_differences(conn)
                 accounts += reconcile.standing_differences(conn) + reconcile.source_page_differences(conn)
+                accounts += reconcile.control_differences(conn)
                 accounts += reconcile.family_differences(conn) + reconcile.recipient_year_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")

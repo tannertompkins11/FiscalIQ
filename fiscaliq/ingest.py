@@ -32,6 +32,8 @@ def from_usaspending(sample):
 def _validate(capture):
     """Parse every record before touching the database."""
     require(capture["status"] == "unreviewed", "Expected an unreviewed capture")
+    checks = capture.get("checks")  # Written by a resumable capture.
+    require(checks is None or checks["rechecked"] == checks["responses"], "Some saved pages were never checked again; capture again")
     batch = {}
     for item in capture["records"]:
         source, model, _, key, _ = TYPES[item["type"]]
