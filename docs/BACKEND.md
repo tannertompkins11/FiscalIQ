@@ -134,7 +134,13 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **Every line names the responses it was added up from.** `source_page` holds each response's address, request body, retrieval time and hash. `funding_line_source` holds, for each accepted revision and line, the page, the row positions on it, and their net and reductions. The loader refuses a capture whose parts do not add up to the line, or that uses one row twice. `reconcile` repeats that sum from the tables. Both tables are append-only. A repeat capture with the same amounts adds missing pages without a new revision.
 
-**A capture too large for one session is replayed, not patched.** `--resumable` saves each accepted response in a private journal, cut down to the fields the connector uses. The next session runs the whole connector again from the start over the saved responses, so every check covers old and new pages alike. Entries are hash-chained, so an edited or reordered journal is refused; a half-written last line is dropped. On resuming, the last saved response is fetched again and must be the same. At the end, so must every single response and the first and last page of every list. These requests count against the budget and are saved as they pass. Any difference stops the capture. An unfinished journal cannot be loaded. Limits are 500 pages, 2,000 awards and 1,000 account-years.
+**Funding rows are read in order of amount, because the source's pages can lose rows.** USAspending breaks ties in its sort order differently on each page. Read by date, one row could come twice and its neighbour never, and the total could still match while two accounts were wrong. In order of amount, the amount at every place is fixed, so only equal amounts can change places. A group of equal amounts that crosses a page boundary is read again with a page size that holds the whole group. If no page can hold it, the award is skipped and counted as `funding_rows_not_separable`.
+
+**The source's own totals check every award.** `award_funding_control` holds two figures USAspending works out itself, over rows with and without a fund code: the award's total and the total per federal account. They are read after the rows. An award whose lines differ from them in any account is held (`control_differs`). So is one read over several pages without a usable control (`control_missing`), which includes every multi-page award loaded before migration 0021 until it is captured again. These rules only take awards out. None admits an award that was held before. `/api/organizations/{id}/funding` counts the held awards by reason in `coverage.held`, without amounts (API 0.10.0).
+
+**What the award page's total covers is now recorded, and the rule on it is unchanged.** `award_funding_scope` compares rows with a code to the total on the award page, and rows without one to the source's total for all rows less that figure. `coded_only` means both parts match, yet the award is still held because its lines exceed the total on its page. Whether to admit such awards is a decision for review.
+
+**A capture too large for one session is replayed, not patched.** `--resumable` saves each accepted response in a private journal, cut down to the fields the connector uses. The next session runs the whole connector again from the start over the saved responses, so every check covers old and new pages alike. Entries are hash-chained, so an edited or reordered journal is refused; a half-written last line is dropped. On resuming, the last saved response is fetched again and must be the same. At the end, so must every saved response, middle pages included. Each was first read before the last one was saved and is read again after it, so if nothing differs they all held at one moment, unless a change was undone in between. This doubles the requests. They count against the budget and are saved as they pass. Any difference stops the capture. An unfinished journal cannot be loaded. Limits are 500 pages, 2,000 awards and 1,000 account-years.
 
 **Cases stay in the browser.** The API remains read-only and learns nothing about an investigation. A case holds references, notes and a seal: a hash of the facts shown when the item was saved. Opening a case asks `/api/items` for the present state of each reference. Same seal means unchanged. A different one shows what changed. A record that left the approved set is "unavailable" and its content is withheld. Reports are made only after a fresh check of every item, and not at all if that check fails. An imported case file supplies references, notes and seals. Its facts are ignored and read again.
 
@@ -182,9 +188,10 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Matching Form 3X line 23 does not establish net giving after refunds, voids or corrections reported elsewhere. Review amended and voided transactions before treating figures as complete. A later retrieval can still contain an older source version. Retrieval order is an observation time, not a source version.
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
 - An award's own hash covers its detail page. Its funding pages are stored beside it since migration 0018. Awards loaded earlier need a new capture to gain them, and `lines_without_pages` counts those.
-- USAspending funding rows have no identifier. A row that appears on two pages, or is lost between them, can only be noticed through the stated total and the date order.
-- The end check of a resumable capture reads the ends of each list again, not the middle. A change to a middle page that keeps the total goes unseen.
-- The account total stated on an award appears to cover only rows with a fund code. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
+- USAspending funding rows have no identifier. The separate totals would not show two offsetting edits within one account while a single-session capture is reading. A resumable capture rereads every page and would.
+- The control totals name accounts, not program activities, periods or codes. Those rest on the reading order. Totals per code are checked against the award page where a law is linked.
+- `award_funding_control` keeps the address and hash of the response with the award's total. The response with the account totals is recorded only in the private staging file.
+- The account total stated on an award covers only rows with a fund code, on every award checked so far. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
 - An award whose recipient does not state that it is an organization is skipped and counted, not loaded. The default `capture-funding` list picks the first 50 awards without funding, so 50 or more such awards would block it. Name awards to go past them.
 - A bill written as "S 2226", without a period, is not recognized in a lobbying report. New captures count these as `possible_bill_number_not_read`; the count can include text that is not a bill.
 - That a family search matches the parent recorded on each action is inferred from its results: the members change by year. The source does not document it, and its rows do not repeat the parent.
@@ -289,6 +296,22 @@ Private captures with `--resumable`. Nothing is approved, and neither the awards
 | Identical rows | 14 groups of identical rows. Counting each group once would not close the gap either, and nothing in the source says whether they are repeats or separate entries. |
 | A second large award | 908 rows. The page total equals only the 283 rows with a fund code. The other 625 are older, carry none and hold most of the money. |
 
+## Live check of funding pages and controls, 31 December 2026
+
+Private, read-only requests. Nothing was loaded or approved. Awards and amounts are not recorded here.
+
+| Check | Result |
+|---|---|
+| Sample | 40 awards from five departments, picked by rank of size, not at random. 33 had funding rows, 10 of them more than one page. |
+| Read by date, the old way | 3 of the 10 multi-page awards differed from the source's own total, by 0.1% to 4%. The row count was right, so some rows came twice and others never. The other 30 awards matched. |
+| Seven sort orders | On 6 of the 10 awards, different orders returned different rows, with the same row count each time. |
+| Read by amount | All 10 matched the source's total for every federal account and every fund code. |
+| New connector | 26 awards captured, 10 of them multi-page. All 26 matched the control in every account. 4 more were refused because no award stated that the recipient is an organization. |
+| Scope of the stated total | On all 26, rows with a fund code add up to it exactly. 11 also match in full. The other 15 have older rows without a code and stay held. |
+| Resuming | One award that failed before was captured in 6 sessions: 22 responses, all 22 read again, no change. |
+
+The mismatch of 0.5% found on 29 December fits this fault. That award was not captured again, so the cause is likely, not confirmed.
+
 ## Live check of recipient families, 30 December 2026
 
 Private captures, loaded into a disposable production-kind database. Nothing was approved, so every view stayed empty.
@@ -303,6 +326,8 @@ Private captures, loaded into a disposable production-kind database. Nothing was
 | Loading | 44 recipients, all named. Loading everything again changed nothing. |
 
 ## Speed on a large fictional database
+
+After migration 0021, on 31 December, with a control for each of the 4,000 awards: account funding 0.36 s (0.19 before, now with the reasons awards are held), `/api/meta` 1.82 s, graph at depth 3 0.58 s. Six second calculations gave zero differences.
 
 After migration 0019, on 30 December, with 20 families of 200 for each of three years added: recipients and families 0.03 s, refreshing 4,374 proposals 1.80 s, `/api/meta` 1.75 s.
 

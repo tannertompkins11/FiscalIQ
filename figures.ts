@@ -34,11 +34,16 @@ export function change(now:Amount,before:Amount):Change|null{
   const a=cents(now),b=cents(before),d=a-b
   if(b<=0n||a<0n)return {delta:fromCents(d),percent:null}
   const tenths=(abs(d)*1000n+b/2n)/b,sign=tenths===0n?"":d<0n?"−":"+"
+  if(d!==0n&&tenths===0n)return {delta:fromCents(d),percent:d<0n?"−<0.1%":"+<0.1%"}
+  if(d<0n&&a>0n&&tenths===1000n)return {delta:fromCents(d),percent:">−100%"}
   return {delta:fromCents(d),percent:`${sign}${group((tenths/10n).toString())}.${tenths%10n}%`}
 }
 export function share(part:Amount,total:Amount){
   if(part===null||total===null||cents(total)<=0n||cents(part)<0n)return null
+  if(cents(part)>cents(total))return null
   const t=(cents(part)*1000n+cents(total)/2n)/cents(total)
+  if(t===0n&&cents(part)>0n)return "<0.1%"
+  if(t===1000n&&cents(part)<cents(total))return ">99.9%"
   return `${t/10n}.${t%10n}%`
 }
 export const add=(values:Amount[])=>{const v=values.filter(x=>x!==null);return v.length?fromCents(v.reduce((n,x)=>n+cents(x),0n)):null}
@@ -63,18 +68,22 @@ export function ranks(rows:Row[],k:Key){
   return out
 }
 /** Shares only when the rows add up to the total and none is negative: a PAC tied to two organizations counts in both rows. */
-export const shareable=(rows:Row[],k:Key,total:Amount)=>total!==null&&add(rows.map(r=>r.now[k]))===total&&rows.every(r=>r.now[k]===null||cents(r.now[k]!)>=0n)
+export function shareable(rows:Row[],k:Key,total:Amount){
+  const sum=add(rows.map(r=>r.now[k]))
+  return total!==null&&sum!==null&&cents(sum)===cents(total)&&rows.every(r=>r.now[k]===null||cents(r.now[k]!)>=0n)
+}
+export const reportedOnly=(rows:Row[],k:Key)=>rows.some(r=>r.now[k]===null||r.partial[k])
 
 /** The first sentence of the page: who leads, by how much, and what weakens the comparison. */
 export function headline(rows:Row[],k:Key,total:Amount){
   const known=rows.filter(r=>r.now[k]!==null).sort((a,b)=>Number(cents(b.now[k]!)>cents(a.now[k]!))-Number(cents(b.now[k]!)<cents(a.now[k]!)))
   if(!known.length)return "No organization has a reported amount for this selection."
-  const u=unitFor(known.map(r=>r.now[k])),first=known[0],tied=known.filter(r=>r.now[k]===first.now[k])
+  const u=unitFor(known.map(r=>r.now[k])),first=known[0],tied=known.filter(r=>cents(r.now[k]!)===cents(first.now[k]!))
   const figure=(v:string)=>{const s=inUnit(v,u);return (s[0]==="−"?"−$"+s.slice(1):"$"+s)+u.short}
   const part=shareable(rows,k,total)?share(first.now[k],total):null
   const lead=known.length===1?`${first.name} reported ${figure(first.now[k]!)}.`
     :tied.length>1?`${tied.length} organizations share the lead at ${figure(first.now[k]!)}.`
-    :`${first.name} leads ${known.length} organizations with ${figure(first.now[k]!)}${part?`, ${part} of the ${rows.some(r=>r.partial[k])?"reported ":""}total`:""}.`
+    :`${first.name} leads ${known.length} organizations with ${figure(first.now[k]!)}${part?`, ${part} of the ${reportedOnly(rows,k)?"reported ":""}total`:""}.`
   const missing=rows.length-known.length,partial=rows.filter(r=>r.partial[k]).length
   const gaps=[missing&&`${plural(missing,"organization has","organizations have")} no reported amount.`,
     partial&&`${plural(partial,"organization has","organizations have")} partial coverage, so ${partial===1?"its rank":"their ranks"} may change.`]

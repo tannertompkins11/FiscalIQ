@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from "react"
 import {cents,money} from "./casefile"
-import {change,comparable,inUnit,label,ranks,scale,share,shareable,size,unitFor,type Amount,type Key,type Row,type Unit} from "./figures"
+import {change,comparable,inUnit,label,ranks,reportedOnly,scale,share,shareable,size,unitFor,type Amount,type Key,type Row,type Unit} from "./figures"
 import {jump} from "./ui"
 
 export const keys:Key[]=["obligations","lobbying","contributions"]
@@ -13,15 +13,15 @@ export const brief=(v:string)=>minus(compact.format(Number(v)))
 const signed=(v:string,f:(v:string)=>string)=>(cents(v)>0n?"+":"")+f(v)
 
 /** `loose` counts the organizations that make a change in the total unsafe. It is null until coverage is known. */
-export function MetricStrip({totals,before,metric,year,first,definitions,partial,loose,onPick}:
-  {totals:Totals|undefined,before:Totals|undefined,metric:Key,year:number,first:boolean,definitions:Record<Key,string>,partial:Record<Key,number>,loose:Record<Key,number>|null,onPick:(k:Key)=>void}){
+export function MetricStrip({totals,before,metric,year,first,definitions,partial,loose,coverageFailed,onPick}:
+  {totals:Totals|undefined,before:Totals|undefined,metric:Key,year:number,first:boolean,definitions:Record<Key,string>,coverageFailed?:boolean,partial:Record<Key,number>,loose:Record<Key,number>|null,onPick:(k:Key)=>void}){
   return <section className="strip" aria-label="Measures">{keys.map(k=>{
     const now=totals?.[k],c=totals&&before?change(totals[k],before[k]):null
     return <button key={k} aria-pressed={metric===k} onClick={()=>onPick(k)}>
       <span className="name">{label[k]}</span>
       <strong>{now===undefined?"…":now===null?"No data":brief(now)}</strong>
       <span className="exact">{now?exact(now):now===null?"Nothing reported":"\u00a0"}</span>
-      <span className="delta">{now===undefined?"\u00a0":first?"No earlier year loaded":!c?"No comparison available":!loose?"Checking coverage":loose[k]>0?`Not comparable with ${year-1}`:<>{signed(c.delta,brief)}{c.percent&&` (${c.percent})`} from {year-1}</>}</span>
+      <span className="delta">{now===undefined?"\u00a0":first?"No earlier year loaded":!c?"No comparison available":coverageFailed?"Coverage unavailable":!loose?"Checking coverage":loose[k]>0?`Not comparable with ${year-1}`:<>{signed(c.delta,brief)}{c.percent&&` (${c.percent})`} from {year-1}</>}</span>
       <span className="means">{definitions[k]}{partial[k]>0&&<b className="caution">{partial[k]} {partial[k]===1?"organization has":"organizations have"} partial coverage</b>}</span>
     </button>})}</section>
 }
@@ -68,6 +68,7 @@ export function Ledger({rows,metric,total,year,first,picked,onPick}:{rows:Row[],
         <td role="cell" className="num amount" title={exact(total)}>{inUnit(total,unit)}</td><td role="cell" className="delta"/><td role="cell" className="percent"/>{parts&&<td role="cell" className="num share">{cents(total)>0n?"100.0%":"–"}</td>}</tr></tfoot>}
     </table>
     <ul className="key">{!first&&<li><i className="key-tick" aria-hidden="true"/>{year-1} on the same scale</li>}{rows.some(r=>r.partial[metric])&&<li><i className="key-part" aria-hidden="true"/>Partial coverage, may rise or fall</li>}{rows.some(r=>r.now[metric]===null)&&<li><i className="key-none" aria-hidden="true"/>Not reported, not zero</li>}
+      {parts&&reportedOnly(rows,metric)&&<li>Shares use reported amounts only. Missing amounts can change the percentages.</li>}
       {!parts&&rows.length>1&&total!==null&&<li>Shares are not shown because the rows do not add up to the total or include net reductions.</li>}</ul></div>
 }
 /** Holds the ledger's place while figures load, without showing an old name or amount. */
@@ -102,7 +103,7 @@ export function Profile({row,metric,rows,total,year,first,children}:{row:Row,met
     <p className="figure" aria-live="polite">{v===null?"Not reported":exact(v)}</p>
     <dl className="facts"><div><dt>Rank</dt><dd>{place?`${place.replace("="," (tied)")} of ${rows.filter(r=>r.now[metric]!==null).length}`:"None without an amount"}</dd></div>
       <div><dt>Change from {year-1}</dt><dd>{first?"No earlier year loaded":m?`${signed(m.delta,exact)}${m.percent?` (${m.percent})`:""}`:row.partial[metric]||row.partialBefore[metric]?"Not comparable, coverage is partial":"No comparison available"}</dd></div>
-      {part&&<div><dt>Share of total</dt><dd>{part}</dd></div>}</dl>
+      {part&&<div><dt>{reportedOnly(rows,metric)?"Share of reported total":"Share of total"}</dt><dd>{part}</dd></div>}</dl>
     {children}</aside>
 }
 

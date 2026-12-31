@@ -66,23 +66,29 @@ class SourceFaultTests(TestCase):
 
 
 class FinalCheckTests(JournalCase):
+    def read(self, source):
+        """Every response saved, and nothing left for the final check."""
+        size = len(spending.capture_funding([AWARD], source)["pages"])
+        with self.assertRaisesRegex(Paused, f"^{size} responses saved in 1 sessions$"):
+            self.session(source, size)
+        return size
+
     def test_the_final_check_is_budgeted_and_goes_on_where_it_stopped(self):
         source = paged(rows(900))
-        with self.assertRaises(Paused):
-            self.session(source, 11)  # The award, 9 pages and an account year. Nothing is left for the check.
+        size = self.read(source)
         for budget, done in ((2, "2 checked again"), (1, "3 checked again")):
             self.calls = 0
             with self.assertRaisesRegex(Paused, done):
                 self.session(source, budget)
             self.assertEqual(self.calls, budget)
         self.calls = 0
-        capture = self.session(source, 2)
-        self.assertEqual((self.calls, capture["checks"]["rechecked"], capture["checks"]["responses"]), (1, 4, 11))
+        capture = self.session(source)
+        self.assertEqual((self.calls, capture["checks"]["rechecked"], capture["checks"]["responses"]), (size - 3, size, size))
 
     def test_a_change_found_in_a_later_check_still_stops_it(self):
-        for budget in (11, 1):
-            with self.assertRaises(Paused):
-                self.session(paged(rows(900)), budget)
+        self.read(paged(rows(900)))
+        with self.assertRaises(Paused):
+            self.session(paged(rows(900)), 1)
 
         def change(url, page):
             if "federal_accounts" in url:

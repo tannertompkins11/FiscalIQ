@@ -20,7 +20,15 @@ AWARD = "CONT_AWD_SIM_1_2024"
 def edited(change):
     """The fictional transport with one response altered."""
     def transport(url, body=None):
-        page = json.loads(synthetic._awards(url, body), parse_float=Decimal)
+        if url in (spending.FUNDING, spending.ROLLUP, spending.ACCOUNTS):
+            # Change the award's rows first, then serve the page or the source's own totals over them.
+            rows = json.loads(synthetic._awards(spending.FUNDING, dict(body, limit=100, page=1)), parse_float=Decimal)
+            change(spending.FUNDING, rows)
+            if url == spending.FUNDING:
+                return json.dumps(synthetic.funding_page(rows["results"], body), default=str).encode()
+            page = synthetic.funding_totals(url, rows["results"], body)
+        else:
+            page = json.loads(synthetic._awards(url, body), parse_float=Decimal)
         change(url, page)
         return json.dumps(page, default=str).encode()
     return transport
@@ -105,7 +113,7 @@ class FundingCaptureTests(TestCase):
     def test_identical_rows_are_added_not_deduplicated(self):
         def twice(url, page):
             if url == spending.FUNDING:
-                page["results"].insert(0, dict(page["results"][0]))
+                page["results"].append(dict(next(r for r in page["results"] if r["program_activity_code"] == "0001")))
 
         def research(capture):
             return next(Decimal(l["obligation"]) for l in by_type(capture, "award_funding")[0]["lines"] if l["program_activity_code"] == "0001")
@@ -274,10 +282,12 @@ class FundingDatabaseTests(ApiCase):
             self.assertEqual(reconcile.funding_differences(conn), [])
             conn.execute("""CREATE OR REPLACE VIEW award_funding_reconciliation AS SELECT f.award_id, f.recipient_uei, f.total_obligation,
                 f.account_obligation, 0::numeric AS itemized, 0::numeric AS difference, f.evidence FROM award_funding f""")
-            self.assertEqual({d[0] for d in reconcile.funding_differences(conn)}, {"solara-ridge"})
+            self.assertEqual({d[0] for d in reconcile.funding_differences(conn)}, {"juniper-delta"})  # The separate totals still hold the other.
+            conn.execute("CREATE OR REPLACE VIEW funding_control_failure AS SELECT NULL::text AS award_id, NULL::text AS reason WHERE false")
+            self.assertEqual({d[0] for d in reconcile.funding_differences(conn)}, {"juniper-delta", "solara-ridge"})
 
     def test_mismatched_award_is_never_shown(self):
-        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='unreconciled_funding'"), 1)
+        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='unreconciled_funding'"), 2)  # The other is held for its scope.
         result = self.get("organizations/solara-ridge/funding", fiscal_year=2023)
         self.assertEqual((result["accounts"], result["coverage"]["awards"], result["coverage"]["traced"]), ([], 1, 0))
 

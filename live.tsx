@@ -18,7 +18,7 @@ type Coverage = {year:number,contract_days:number|null,contract_days_covered:num
   lobbying_quarters:number,pac_refunds_reported:string|null,pac_reports_without_refund_data:number}
 type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
   awards:number,obligation:string,account_share:string|null}
-type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null}}
+type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null,held:{reason:string,awards:number}[]}}
 type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
   awards:number,obligation:string,text_url:string,locator:string}
 type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
@@ -57,19 +57,16 @@ export function useApi<T>(path:string|null){
   return state.path===path?state:{path}
 }
 /** Coverage of every listed organization, so a partial total is marked where it is ranked and not only in the profile. */
-function useCoverages(ids:string[]){
-  const attempt=useContext(Attempt),[all,set]=useState<Record<string,Coverage[]>>({}),[error,E]=useState(""),key=ids.join()
-  useEffect(()=>{
-    const stop=new AbortController(),missing=ids.filter(id=>!all[id])
-    E("")
-    if(missing.length)void Promise.all(missing.map(async id=>{
-      const r=await fetch(`/api/organizations/${encodeURIComponent(id)}/coverage`,{signal:stop.signal})
-      if(!r.ok)throw Error(`Request failed (${r.status})`)
-      return [id,await r.json()] as const
-    })).then(found=>set(a=>({...a,...Object.fromEntries(found)}))).catch(e=>{if(!stop.signal.aborted)E(String(e.message))})
-    return ()=>stop.abort()
-  },[key,attempt])
-  return {all,error,ready:ids.every(id=>all[id])}
+function useCoverages(ids:string[],years:number[],sector:string){
+  const attempt=useContext(Attempt)
+  const path="/api/coverage"+(sector?"?sector="+encodeURIComponent(sector):"")
+  const batch=useApi<(Coverage & {org_id:string})[]>(path+(sector?"&":"?")+"attempt="+attempt)
+  const all:Record<string,Coverage[]>=Object.create(null)
+  for(const row of batch.data??[])(all[row.org_id]??=[]).push(row)
+  // Never treat a missing or duplicated organization-year as fully captured.
+  const ready=!!batch.data&&ids.every(id=>years.every(y=>all[id]?.filter(c=>c.year===y).length===1))
+  const error=batch.error??(batch.data&&!ready?"Coverage is missing or duplicated. Comparisons are withheld":"")
+  return {all,ready,error}
 }
 export const Link = ({url}:{url:string}) => url.startsWith("https://example.invalid/")
   ?<span title={url}>Simulated source</span>:<a href={url} target="_blank" rel="noreferrer">Source</a>
@@ -81,6 +78,9 @@ function covered(c:Coverage,metric:Key){
   return days?{part:(seen??0)<days,text:`${what} cover ${seen??0} of ${days} days.`}:{part:true,text:"No approved identifier for this measure."}
 }
 
+const untraced:Record<string,string> = {not_loaded:"no account funding loaded",disputed:"the source gave conflicting records",coded_only:"the stated total leaves out older rows without a fund code; separate totals confirm both parts, but the award stays out",
+  award_unreconciled:"lines do not match the stated total",control_differs:"lines differ from the source's own account totals",control_missing:"required source pages or independent account totals are unavailable",other_year:"funding reported in other fiscal years only"}
+
 function Accounts({data,year}:{data:Funding,year:number}){
   const c=data.coverage,gap=c.award_obligation!==null&&c.account_obligation!==null&&+c.award_obligation!==+c.account_obligation
   return <><p>Agencies report which federal account funded each award. The source does not say which contract action the money funded.</p>
@@ -90,7 +90,8 @@ function Accounts({data,year}:{data:Funding,year:number}){
           <td>{a.program_activity_name??"Not stated"}</td><td>{a.awards}</td><td className="sum">{usd(a.obligation)}</td><td className="sum">{first&&(a.account_share===null?"—":`${a.account_share}%`)}</td></tr>})}</tbody></table></div>
       :<p>No account funding is available for this fiscal year.</p>}
     <p>{c.traced} of {c.awards} {c.awards===1?"award":"awards"} with activity in FY {year} {c.traced===1?"has":"have"} funding lines that match the total stated on the award.
-      {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p></>
+      {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p>
+    {c.held.length>0&&<div className="held-awards"><p>Not counted here:</p><ul>{c.held.map(h=><li key={h.reason}>{h.awards} {h.awards===1?"award":"awards"}: {untraced[h.reason]??h.reason}.</li>)}</ul></div>}</>
 }
 
 function LawTable({data,year}:{data:Laws,year:number}){
@@ -159,7 +160,7 @@ function Pages({meta,retry}:{meta:Meta,retry:()=>void}){
   const before=useApi<Totals>(first?null:`/api/totals?year=${year-1}${scope}`)
   const list=[...orgs.data??[]].sort((a,b)=>+(b[metric]??-Infinity)-+(a[metric]??-Infinity))
   const org=list.find(o=>o.org_id===focus)??list[0]
-  const covers=useCoverages(list.map(o=>o.org_id).sort())
+  const covers=useCoverages(list.map(o=>o.org_id),meta.years,sector)
   const quarters=useApi<Quarter[]>(org&&overview?`/api/organizations/${org.org_id}/quarters`:null)
   const records=useApi<Rec[]>(org&&overview?`/api/organizations/${org.org_id}/records?measure=${metric}&year=${year}`:null)
   const recipients=useApi<Recipients>(org&&overview?`/api/organizations/${org.org_id}/recipients?year=${year}`:null)
@@ -172,7 +173,7 @@ function Pages({meta,retry}:{meta:Meta,retry:()=>void}){
     before:{obligations:o.prior_obligations,lobbying:o.prior_lobbying,contributions:o.prior_contributions},partial:gaps(o.org_id,year),partialBefore:first?{}:gaps(o.org_id,year-1)}))
   const row=rows.find(r=>r.id===org?.org_id),total=totals.data?.[metric]??null
   const error=orgs.error??totals.error??before.error??(covers.error||undefined)??quarters.error??records.error??funding.error??laws.error??enacted.error??recipients.error
-  const ready=orgs.data&&(totals.data||totals.error)&&(covers.ready||covers.error)
+  const ready=orgs.data&&(totals.data||totals.error)&&covers.ready
   const points:Point[]=(quarters.data??[]).map((q,i)=>{const y=Number(q.quarter_start.slice(0,4)),n=i%4+1,c=org&&covers.all[org.org_id]?.find(c=>c.year===y)
     return {key:q.quarter_start,short:`Q${n}`,name:`${y} Q${n}`,group:n===1?String(y):undefined,value:q[metric],now:y===year,partial:!!c&&covered(c,metric).part}})
   const place=sector||"all sectors"
@@ -189,10 +190,10 @@ function Pages({meta,retry}:{meta:Meta,retry:()=>void}){
       {orgs.data&&!list.length&&<p className="empty">No approved organizations match this selection. Choose another sector or year.</p>}
       {org&&explore&&<Explorer orgs={list} org={org.org_id} year={year} onOrg={id=>go({org:id})}/>}
       {view==="Investigations"&&<Workspace orgs={list} org={org?.org_id??""} onOrg={id=>go({org:id})}/>}
-      {overview&&(orgs.data?list.length>0:!orgs.error)&&<MetricStrip totals={totals.data} before={before.data} metric={metric} year={year} first={first} definitions={definitions}
+      {overview&&(orgs.data?list.length>0:!orgs.error)&&<MetricStrip totals={totals.data} before={before.data} metric={metric} year={year} first={first} definitions={definitions} coverageFailed={!!covers.error}
         partial={Object.fromEntries(keys.map(k=>[k,rows.filter(r=>r.partial[k]).length])) as Record<Key,number>}
-        loose={covers.ready?Object.fromEntries(keys.map(k=>[k,loose(rows,k)])) as Record<Key,number>:null} onPick={k=>go({metric:k})}/>}
-      {overview&&!orgs.error&&!ready&&<LedgerPending rows={8}/>}
+        loose={orgs.data&&covers.ready?Object.fromEntries(keys.map(k=>[k,loose(rows,k)])) as Record<Key,number>:null} onPick={k=>go({metric:k})}/>}
+      {overview&&!orgs.error&&!covers.error&&!ready&&<LedgerPending rows={8}/>}
       {overview&&ready&&row&&org&&<><div className="desk">
         <div><Ledger rows={rows} metric={metric} total={total} year={year} first={first} picked={row.id} onPick={id=>go({org:id})}/><Peek row={row} metric={metric}/></div>
         <Profile row={row} rows={rows} metric={metric} total={total} year={year} first={first}>

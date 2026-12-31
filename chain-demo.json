@@ -251,14 +251,14 @@
             "pages": [
               {
                 "positions": [
-                  1
+                  3
                 ],
                 "obligation": "291900000.00",
                 "reductions": "0.00",
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2023"
@@ -333,7 +333,7 @@
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2023"
@@ -401,14 +401,14 @@
             "pages": [
               {
                 "positions": [
-                  1
+                  3
                 ],
                 "obligation": "315000000.00",
                 "reductions": "0.00",
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2024"
@@ -483,7 +483,7 @@
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2024"
@@ -551,14 +551,14 @@
             "pages": [
               {
                 "positions": [
-                  1
+                  3
                 ],
                 "obligation": "338100000.00",
                 "reductions": "0.00",
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2025"
@@ -633,7 +633,7 @@
                 "public_url": "https://example.invalid/synthetic/api.usaspending.gov/api/v2/awards/funding/",
                 "request": {
                   "page": 1,
-                  "sort": "reporting_fiscal_date",
+                  "sort": "transaction_obligated_amount",
                   "limit": 100,
                   "order": "asc",
                   "award_id": "CONT_AWD_SIM_1_2025"

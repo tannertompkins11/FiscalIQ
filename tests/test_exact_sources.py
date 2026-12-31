@@ -19,8 +19,8 @@ LINE = dict(federal_account="999-0002", account_title="Simulated", program_activ
             fiscal_year=2024, fiscal_period=9, obligation="5.00", fund_code="XA")
 
 
-def paged(rows, size=100, change=lambda url, page: None):
-    """The fictional source with these funding rows for the award, honoring the requested page."""
+def paged(rows, change=lambda url, page: None):
+    """The fictional source with these funding rows for the award, honoring the requested page and its own totals."""
     def edit(url, page):
         if "total_account_obligation" in page:
             total = sum(Decimal(str(r["transaction_obligated_amount"])) for r in rows)
@@ -29,10 +29,12 @@ def paged(rows, size=100, change=lambda url, page: None):
     inner = edited(edit)
 
     def transport(url, body=None):
-        if url != spending.FUNDING:
+        if url == spending.FUNDING:
+            page = copy.deepcopy(synthetic.funding_page(rows, body))
+        elif url in (spending.ROLLUP, spending.ACCOUNTS):
+            page = synthetic.funding_totals(url, rows, body)
+        else:
             return inner(url, body)
-        first = (body["page"] - 1) * size
-        page = dict(results=copy.deepcopy(rows[first:first + size]), page_metadata=dict(page=body["page"], hasNext=first + size < len(rows)))
         change(url, page)
         return json.dumps(page, default=str).encode()
     return transport
@@ -160,14 +162,14 @@ class SourcePageTests(LineCase):
 
     def load(self, rows, when="2100-01-01T00:00:00+00:00", size=2):
         with patch.object(spending, "PER_PAGE", size):
-            capture = spending.capture_funding([AWARD], paged(rows, size))
+            capture = spending.capture_funding([AWARD], paged(rows))
         return capture, ingest.load(later(copy.deepcopy(capture), when), self.dsn)
 
     def test_a_line_names_every_page_and_row_it_came_from(self):
         capture, _ = self.load(self.ROWS)
         first, second = self.get("/lines", quarter=QUARTER)["lines"]
         self.assertEqual([(p["page"], p["positions"], p["rows"], p["obligation"], p["reductions"]) for p in first["pages"]],
-                         [(1, [1, 2], 2, "0.60", "-0.40"), (2, [1, 2], 2, "5.00", "0.00"), (3, [1], 1, "-5.00", "-5.00")])
+                         [(1, [1, 2], 2, "-5.40", "-5.40"), (2, [1, 2], 2, "3.00", "0.00"), (3, [1], 1, "3.00", "0.00")])
         self.assertEqual([(p["page"], p["positions"], p["obligation"]) for p in second["pages"]], [(3, [2], "7.00")])
         self.assertEqual((first["obligation"], first["source_rows"], first["source_reductions"]), ("0.60", 5, "-5.40"))
         # The hash and request are those of the very response, not of the award page.
@@ -193,7 +195,7 @@ class SourcePageTests(LineCase):
         _, again = self.load(self.ROWS, "2100-01-02T00:00:00+00:00", size=3)
         self.assertEqual((again["revised"], self.one(counts, (AWARD,))), (0, before))
         _, changed = self.load(self.ROWS[:-1], "2100-01-03T00:00:00+00:00")
-        self.assertEqual((changed["revised"], self.one(counts, (AWARD,))), (1, before + 3))
+        self.assertEqual((changed["revised"], self.one(counts, (AWARD,))), (2, before + 3))  # The award and the source's own totals.
         # The first content returns and finds its pages again.
         self.load(self.ROWS, "2100-01-04T00:00:00+00:00")
         self.assertEqual([len(r["pages"]) for r in self.get("/lines", quarter=QUARTER)["lines"]], [3, 1])
@@ -201,7 +203,7 @@ class SourcePageTests(LineCase):
 
     def test_an_older_capture_gets_its_pages_when_seen_again(self):
         with patch.object(spending, "PER_PAGE", 2):
-            capture = later(spending.capture_funding([AWARD], paged(self.ROWS, 2)))
+            capture = later(spending.capture_funding([AWARD], paged(self.ROWS)))
         old = copy.deepcopy(capture)
         for record in old["records"]:
             record.pop("line_sources", None)
@@ -213,7 +215,7 @@ class SourcePageTests(LineCase):
 
     def test_false_sources_reject_the_whole_capture(self):
         with patch.object(spending, "PER_PAGE", 2):
-            good = later(spending.capture_funding([AWARD], paged(self.ROWS, 2)))
+            good = later(spending.capture_funding([AWARD], paged(self.ROWS)))
         funding = next(n for n, r in enumerate(good["records"]) if r["type"] == "award_funding")
         detail = next(n for n, p in enumerate(good["pages"]) if "/awards/CONT" in p["public_url"])
 
@@ -244,12 +246,12 @@ class SourcePageTests(LineCase):
             if "total_account_obligation" in page:
                 page.update(total_account_obligation="5.00", account_obligations_by_defc=[dict(code="XA", amount="5.00")])
         ingest.load(later(spending.capture_funding([AWARD], paged(rows, change=coded))), self.dsn)
-        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='funding_total_scope'"), 1)
+        self.assertEqual(self.one("SELECT records FROM quality_check WHERE id='funding_total_scope'"), 2)  # One is in the demo.
         self.assertEqual({r["standing"] for r in self.get("/lines", quarter=QUARTER, show="held")["lines"]}, {"award_unreconciled"})
 
     def test_rows_out_of_order_are_refused(self):
         with self.assertRaisesRegex(ValueError, "out of order"):
-            spending.capture_funding([AWARD], paged(money_lines("1.00", period=9) + money_lines("1.00", period=6)))
+            spending.capture_funding([AWARD], paged(money_lines("1.00", "2.00"), change=lambda url, page: page["results"].reverse() if url == spending.FUNDING else None))
 
 
 class DoubtTests(BasisTests):

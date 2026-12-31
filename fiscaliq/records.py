@@ -114,6 +114,24 @@ class AwardFunding(Projected):
         return self
 
 
+class AccountTotal(Projected):
+    federal_account: Account
+    obligation: Money
+
+
+class AwardFundingControl(Projected):
+    """The source's own totals over an award's funding rows, with and without a fund code. Used only to check them."""
+    award_id: Text
+    obligation: Money
+    accounts: list[AccountTotal]
+
+    @model_validator(mode="after")
+    def complete(self):
+        if len({a.federal_account for a in self.accounts}) != len(self.accounts) or sum(a.obligation for a in self.accounts) != self.obligation:
+            raise ValueError("Accounts do not add up to the award")
+        return self
+
+
 class FederalAccountYear(Projected):
     """Budgetary resources include balances carried forward, so they are not new budget authority."""
     account_year_id: Text
@@ -363,6 +381,7 @@ TYPES = {
     "award_action": ("USAspending", AwardAction, "award_action", "transaction_id", 0),
     "award_window": ("USAspending", AwardWindow, "award_window", "window_id", 1),
     "award_funding": ("USAspending", AwardFunding, "award_funding", "award_id", 0),
+    "award_funding_control": ("USAspending", AwardFundingControl, "award_funding_control", "award_id", 0),
     "federal_account_year": ("USAspending", FederalAccountYear, "federal_account_year", "account_year_id", 0),
     "account_year_gap": ("USAspending", AccountYearGap, "account_year_gap", "account_year_id", 0),
     "fund_code": ("USAspending", FundCodeRecord, "fund_code", "fund_code", 0),
@@ -386,6 +405,7 @@ CHILDREN = {
     "award_window": {"transactions": ("award_window_action", lambda v: v.model_dump())},
     "award_funding": {"lines": ("award_funding_line", lambda v: v.model_dump()),
                       "fund_codes": ("award_fund_code", lambda v: v.model_dump())},
+    "award_funding_control": {"accounts": ("award_control_account", lambda v: v.model_dump())},
     "recipient_profile": {"alternate_names": ("recipient_alternate_name", lambda v: dict(name=v)),
                           "parents": ("recipient_parent", lambda v: v.model_dump())},
     "recipient_family": {"members": ("recipient_family_member", lambda v: v.model_dump())},

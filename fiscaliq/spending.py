@@ -15,6 +15,8 @@ from .journal import JournaledCapture
 from .transport import Capture, money, require, text
 
 FUNDING = BASE + "awards/funding/"
+ROLLUP = BASE + "awards/funding_rollup/"  # One total over every funding row of an award.
+ACCOUNTS = BASE + "awards/accounts/"  # The same rows, totalled by federal account.
 PER_PAGE = 100
 MAX_DAYS = 92
 FIRST, LAST = date(2023, 1, 1), date(2025, 12, 31)
@@ -30,6 +32,7 @@ KEPT = {
     HISTORY: ("id", "type", "action_date", "modification_number", "federal_action_obligation"),
     FUNDING: ("transaction_obligated_amount", "federal_account", "account_title", "program_activity_code", "program_activity_name",
               "reporting_fiscal_year", "reporting_fiscal_month", "disaster_emergency_fund_code"),
+    ACCOUNTS: ("federal_account", "total_transaction_obligated_amount"),
 }
 
 
@@ -39,6 +42,8 @@ def keep(url, body):
         return {n: row[n] for n in names if n in row}
     if url in KEPT:
         return dict(results=[pick(r, KEPT[url]) for r in body["results"]], page_metadata=pick(body["page_metadata"], ("page", "hasNext")))
+    if url == ROLLUP:
+        return pick(body, ("total_transaction_obligated_amount", "federal_account_count"))
     if "/federal_accounts/" in url:
         return dict(pick(body, ("federal_account_code", "fiscal_year", "account_title", "parent_agency_name", "total_budgetary_resources", "total_obligated_amount")),
                     children=[pick(c, ("budgetary_resources_amount", "obligated_amount")) for c in body["children"] or []])
@@ -146,6 +151,66 @@ def _codes(detail):
     return [dict(fund_code=c, obligation=v) for c, v in sorted(totals.items())]
 
 
+def _amount(row):
+    """The row's exact amount, or None for an outlay-only row."""
+    value = row["transaction_obligated_amount"]
+    return None if value is None else Decimal(money(value))
+
+
+def _funding_rows(out, award_id):
+    """Every funding row that carries an obligation, each exactly once, with its page and place. None if that cannot be shown.
+
+    Rows have no identifier, and the source breaks ties in its sort order differently on each page. So a row can
+    come twice while its neighbour never comes. In order of amount the amount at every place is fixed, and only
+    rows of equal amount can change places. Such a group is read whole when one page holds all of it. A group
+    that crosses a page boundary is read again with a page size that does hold it.
+    """
+    query = dict(award_id=award_id, sort="transaction_obligated_amount", order="asc")
+    found, amounts = [], []
+    for row, page, place in _pages(out, FUNDING, query):
+        require(place == len(found) % PER_PAGE + 1, "A page before the last was not full")
+        require(all(type(row[k]) is int for k in ("reporting_fiscal_year", "reporting_fiscal_month")), "Funding row lacks a period")
+        found.append((row, page, place))
+        amounts.append(_amount(row))
+    count = next((n for n, a in enumerate(amounts) if a is None), len(amounts))  # Outlay-only rows come last.
+    require(all(a is None for a in amounts[count:]) and all(a <= b for a, b in zip(amounts[:count], amounts[1:count])),
+            "Funding rows are out of order")  # Rows moved between pages while reading.
+    first = 0
+    for end in range(1, count + 1):
+        if end < count and amounts[end] == amounts[first]:
+            continue
+        if first // PER_PAGE != (end - 1) // PER_PAGE:
+            size = next((n for n in range(PER_PAGE, end - first - 1, -1) if first // n == (end - 1) // n), None)
+            if size is None:
+                return None
+            number = first // size + 1
+            body, page = out.post(FUNDING, dict(query, limit=size, page=number))
+            require(body["page_metadata"]["page"] == number, "Invalid page")
+            require(body["page_metadata"]["hasNext"] is (number * size < len(amounts)), "Funding rows changed while reading")
+            require([_amount(r) for r in body["results"]] == amounts[(number - 1) * size:number * size], "Funding rows changed while reading")
+            found[first:end] = [(body["results"][n % size], page, n % size + 1) for n in range(first, end)]
+        first = end
+    return found[:count]
+
+
+def _control(out, award_id):
+    """The source's own totals over the same rows: one for the award and one per federal account.
+
+    It works these out itself, not page by page, so they show a lost or repeated row. They also cover rows
+    without a fund code, which the total on the award page leaves out. None if the two do not agree."""
+    whole, page = out.post(ROLLUP, dict(award_id=award_id))
+    accounts = {}
+    for row, _, _ in _pages(out, ACCOUNTS, dict(award_id=award_id, sort="federal_account", order="asc")):
+        account, amount = row["federal_account"], row["total_transaction_obligated_amount"]
+        if not ACCOUNT.fullmatch(account or "") or account in accounts:
+            return None
+        accounts[account] = Decimal(money(0 if amount is None else amount))  # An account with outlays only.
+    total = money(whole["total_transaction_obligated_amount"] or 0)
+    if sum(accounts.values()) != Decimal(total) or whole["federal_account_count"] != len(accounts):
+        return None
+    return page, dict(award_id=award_id, obligation=total, accounts=[dict(federal_account=a, obligation=money(v)) for a, v in sorted(accounts.items())])
+
+
 def capture_funding(award_ids, transport, capture=Capture):
     """Account obligations reported against each award, and the yearly totals of those accounts.
 
@@ -166,14 +231,13 @@ def capture_funding(award_ids, transport, capture=Capture):
         if detail["total_account_obligation"] is None:
             out.skip("no_account_data")
             continue
-        lines, last = {}, None
-        for row, source, place in _pages(out, FUNDING, dict(award_id=award_id, sort="reporting_fiscal_date", order="asc")):
+        rows = _funding_rows(out, award_id)
+        if rows is None:
+            out.skip("funding_rows_not_separable")  # More equal amounts than one page can hold.
+            continue
+        lines = {}
+        for row, source, place in rows:
             when = row["reporting_fiscal_year"], row["reporting_fiscal_month"]
-            require(all(type(n) is int for n in when), "Funding row lacks a period")
-            require(last is None or last <= when, "Funding rows are out of order")  # Rows moved between pages while reading.
-            last = when
-            if row["transaction_obligated_amount"] is None:
-                continue  # An outlay-only row.
             # Even omitted amounts that net to zero could change program or fiscal-year totals.
             require(ACCOUNT.fullmatch(row["federal_account"] or ""), "Funding line lacks a federal account")
             code, name = row["program_activity_code"], row["program_activity_name"]
@@ -181,11 +245,16 @@ def capture_funding(award_ids, transport, capture=Capture):
                    *when, row.get("disaster_emergency_fund_code") or "")
             # Rows carry no identifier and genuine rows can be identical, so they are summed, never deduplicated.
             # How many rows went into the sum, and their reductions, are kept: a net line would otherwise hide a reversal.
-            amount = Decimal(money(row["transaction_obligated_amount"]))
+            amount = _amount(row)
             part = lines.setdefault(key, {}).setdefault(source, [[], Decimal(0), Decimal(0)])
             part[0].append(place)
             part[1] += amount
             part[2] += min(amount, 0)
+        # A rejected control must not look like a legacy single page with no control.
+        control = _control(out, award_id)
+        if control is None:
+            out.skip("award_control_unclear")
+            continue
         ordered = sorted(lines.items())
         out.add("award_funding", award_id, page, dict(
             award_id=award_id, recipient_uei=uei, total_obligation=money(detail["total_obligation"]),
@@ -197,6 +266,7 @@ def capture_funding(award_ids, transport, capture=Capture):
                    for (a, t, c, n, y, p, d), parts in ordered]),
             line_sources=[[dict(page=source, positions=places, obligation=money(net), reductions=money(down))
                            for source, (places, net, down) in sorted(parts.items())] for _, parts in ordered])
+        out.add("award_funding_control", award_id, *control)
         wanted |= {(key[0], key[4]) for key in lines if key[4] in FISCAL_YEARS}
     require(len(wanted) <= out.limits["account_years"], "Request fewer awards")
     for account, year in sorted(wanted):

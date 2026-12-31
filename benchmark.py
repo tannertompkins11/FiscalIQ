@@ -47,6 +47,11 @@ def fill(conn):
         SELECT 'CONT_AWD_BULK_'||i, '900-'||to_char(i%%%s,'FM0000'), 'Bulk Account '||i%%%s, 2024, 9+j%%4, 100, CASE WHEN j<2 THEN 'XA' ELSE 'Q' END
         FROM generate_series(0, %s-1) i, generate_series(0, 3) j""", (ACCOUNTS, ACCOUNTS, awards))
     conn.execute("INSERT INTO award_fund_code SELECT 'CONT_AWD_BULK_'||i, c, 200 FROM generate_series(0, %s-1) i, unnest(ARRAY['XA','Q']) c", (awards,))
+    # The source's own totals for every bulk award, so the control check does its full work.
+    provenance("award_funding_control", [f"CONT_AWD_BULK_{i}" for i in range(awards)])
+    conn.execute("INSERT INTO award_funding_control SELECT native_id, 400, id FROM provenance WHERE record_type='award_funding_control' AND native_id LIKE 'CONT_AWD_BULK%%'")
+    conn.execute("""INSERT INTO award_control_account SELECT award_id, federal_account, sum(obligation) FROM award_funding_line
+        WHERE award_id LIKE 'CONT_AWD_BULK%%' GROUP BY 1, 2""")
     # Every bulk recipient leads a family of 200 for three years, most of it unreviewed.
     provenance("recipient_family", [f"BULKUEI{i:05}:{y}" for i in range(ORGS) for y in (2023, 2024, 2025)])
     conn.execute("""INSERT INTO recipient_family SELECT p.native_id, split_part(p.native_id, ':', 1), split_part(p.native_id, ':', 2)::int, 200, 20000, 0, p.id
@@ -143,6 +148,7 @@ def main():
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
                   len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))),
                   len(timed("  reconcile quarters", lambda: reconcile.quarter_differences(conn))),
+                  len(timed("  reconcile controls", lambda: reconcile.control_differences(conn))),
                   len(timed("  reconcile families", lambda: reconcile.family_differences(conn))),
                   len(timed("  reconcile recipient years", lambda: reconcile.recipient_year_differences(conn))))
     finally:

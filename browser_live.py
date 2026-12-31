@@ -31,6 +31,11 @@ with sync_playwright() as p:
     page.locator(".laws .pair").first.wait_for()
     assert "does not show why an award was made" in page.locator(".laws").inner_text()
     assert "Obligations reported in FY 2025" in page.locator(".funding").inner_text()
+    # Every award left out is counted with its reason, and without an amount.
+    page.locator(".rank", has_text="Juniper Delta").click()
+    page.locator(".held-awards", has_text="1 award: the stated total leaves out older rows without a fund code").wait_for()
+    assert "$" not in page.locator(".held-awards").inner_text()
+    page.locator(".rank", has_text="Meridian Vale").click()
     page.get_by_text("Full coverage").wait_for()
     page.locator(".rank", has_text="Arcwell Union").click()
     page.get_by_text("Complete award listings cover 273 of 365 days.").wait_for()

@@ -67,7 +67,7 @@ class JournalTests(JournalCase):
         self.assertEqual(sum(r["source_rows"] for r in award["lines"]), 2350)
         self.assertEqual(sum(Decimal(r["obligation"]) for r in award["lines"]), Decimal(award["account_obligation"]))
         self.assertEqual(capture["checks"]["sessions"], sessions)
-        used = [p["request"]["page"] for p in capture["pages"] if p["public_url"] == spending.FUNDING]
+        used = [p["request"]["page"] for p in capture["pages"] if p["public_url"] == spending.FUNDING and p["request"]["limit"] == 100]
         self.assertEqual(used, list(range(1, 25)))
 
     def test_sessions_give_the_same_records_as_one_sitting(self):
@@ -83,23 +83,25 @@ class JournalTests(JournalCase):
         with self.assertRaises(Paused):
             self.session(source, 10)
         self.calls = 0
-        self.session(source)
-        # 14 pages were left, then 2 account years, the page saved last, and the ends: detail, 2 accounts, first and last page.
-        self.assertLessEqual(self.calls, 15 + 2 + 1 + 5)
+        checks = self.session(source)["checks"]
+        # The 10 saved responses are asked for once more, by the final check. One extra: the last of them, before going on.
+        self.assertEqual(self.calls, checks["responses"] - 10 + 1 + checks["rechecked"])
+        self.assertEqual(checks["rechecked"], checks["responses"])
 
     def test_a_failure_keeps_what_was_read(self):
         source, fail = paged(rows(900)), [True]
 
         def flaky(url, body=None):
-            if body and body["page"] == 6 and fail:
+            if body and body.get("page") == 6 and fail:
                 raise SourceError("api.usaspending.gov unreachable")
             return source(url, body)
         with self.assertRaises(SourceError):
             self.session(flaky)
         fail.clear()
         self.calls = 0
-        self.assertEqual(self.session(flaky)["checks"]["sessions"], 2)
-        self.assertLess(self.calls, 13)
+        checks = self.session(flaky)["checks"]
+        self.assertEqual(checks["sessions"], 2)
+        self.assertEqual(self.calls, checks["responses"] - 6 + 1 + checks["rechecked"])  # The award and 5 pages were saved.
 
     def test_a_torn_last_line_is_dropped(self):
         source = paged(rows(900))
@@ -225,12 +227,13 @@ class CommandTests(ApiCase, JournalCase):
         self.assertEqual(self.run_cli(source=source)[0], 0)
         self.assertEqual((len(self.files("*.journal")), len(self.files("*.journal.finished"))), (0, 1))
         capture = json.loads(self.files("*.staging.json")[0].read_text())
-        self.assertEqual(ingest.load(later(capture), self.dsn)["revised"], 1)
+        self.assertEqual(ingest.load(later(capture), self.dsn)["revised"], 2)
         self.assertEqual(self.one("SELECT sum(source_rows) FROM award_funding_line WHERE award_id=%s", (AWARD,)), 1500)
         self.assertEqual(self.one("""SELECT sum(cardinality(s.positions)) FROM funding_line_source s JOIN award_funding f ON f.evidence=s.evidence
             WHERE f.award_id=%s""", (AWARD,)), 1500)
         self.assertEqual(self.one("SELECT difference FROM award_funding_reconciliation WHERE award_id=%s", (AWARD,)), 0)
-        self.assertEqual(self.one("SELECT count(DISTINCT payload_sha256) FROM source_page g JOIN funding_line_source s ON s.page_id=g.id JOIN award_funding f ON f.evidence=s.evidence WHERE f.award_id=%s", (AWARD,)), 15)
+        self.assertEqual(self.one("SELECT count(DISTINCT payload_sha256) FROM source_page g JOIN funding_line_source s ON s.page_id=g.id JOIN award_funding f ON f.evidence=s.evidence WHERE f.award_id=%s", (AWARD,)),
+                         len({p["page"] for r in capture["records"] for line in r.get("line_sources", ()) for p in line}))
 
     def test_restart_sets_the_old_pages_aside(self):
         self.run_cli("--budget", "5", source=paged(rows(900)))
