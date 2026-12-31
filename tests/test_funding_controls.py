@@ -85,6 +85,7 @@ class PagingTests(TestCase):
                                  unnamed=lambda url, page: page["results"][0].update(federal_account=None) if url == spending.ACCOUNTS else None).items():
             with self.subTest(name):
                 capture = self.capture(tied(8), change=change)
+                self.assertFalse(by_type(capture, "award_funding"))
                 self.assertEqual((by_type(capture, "award_funding_control"), capture["excluded"]), ([], {"award_control_unclear": 1}))
 
     def test_the_record_refuses_accounts_that_do_not_add_up(self):

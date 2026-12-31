@@ -64,3 +64,19 @@ test("bars grow from zero in both directions",()=>{
   assert.equal(s.zero,50);assert.equal(s.left(-100),0);assert.equal(s.width(-100),50);assert.equal(s.left(100),50)
   assert.equal(m.scale([]).width(0),0)
 })
+
+test("small nonzero movements keep their direction and near-total shares remain distinguishable",()=>{
+  assert.equal(m.change("1000.01","1000.00").percent,"+<0.1%")
+  assert.equal(m.change("999.99","1000.00").percent,"−<0.1%")
+  assert.equal(m.change("0.01","1000.00").percent,">−100%")
+  assert.equal(m.share("0.01","1000.00"),"<0.1%")
+  assert.equal(m.share("999.99","1000.00"),">99.9%")
+  assert.equal(m.share("1000.00","1000.00"),"100.0%")
+  assert.equal(m.share("1000.01","1000.00"),null)
+})
+test("matching dollars with leading zeros tie, and a missing row changes the denominator label",()=>{
+  const rows=[row("a","01.00"),row("b","1.00")]
+  assert.match(m.headline(rows,"obligations","2.00"),/share the lead/)
+  assert.equal(m.shareable(rows,"obligations","02.00"),true)
+  assert.match(m.headline([row("A","4.00"),row("B","6.00"),row("C",null)],"obligations","10.00"),/of the reported total/)
+})

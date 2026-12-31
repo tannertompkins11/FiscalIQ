@@ -100,6 +100,23 @@ with sync_playwright() as p:
     moves = page.locator(".strip .delta").all_inner_texts()
     assert moves[0].startswith("Not comparable with") and "%" in moves[1], moves
 
+    assert "Shares use reported amounts only" in page.locator(".ledger").inner_text()
+    assert "Share of reported total" in page.locator(".profile").inner_text()
+    shot("overview")
+    # Incomplete coverage must never make a row look comparable. A retry gets one fresh batch.
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if "/coverage" in r.url else None)
+    page.route("**/api/coverage?*", lambda route: amounts(route, lambda data: data[1:]))
+    page.reload()
+    page.get_by_role("alert").get_by_text("Coverage is missing", exact=False).wait_for()
+    assert page.locator(".ledger .rank").count() == 0
+    assert not any("%" in t for t in page.locator(".strip .delta").all_inner_texts())
+    page.unroute("**/api/coverage?*")
+    page.get_by_role("button", name="Try again").click()
+    ready()
+    assert len(requests) == 2, requests
+    assert not page.get_by_role("alert").count()
+
     # 4. Sorting keeps the rank by amount, and the direction is announced.
     page.get_by_role("button", name="Organization", exact=True).press("Enter")
     names = page.locator(".ledger .rank").all_inner_texts()

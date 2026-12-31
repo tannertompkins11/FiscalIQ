@@ -94,6 +94,7 @@ def _controls(conn, contested):
 def control_failures(conn):
     """{award: reason} for awards whose lines the source's own totals contradict, or cannot vouch for."""
     controls, lines, pages = _controls(conn, _contested(conn)), {}, {}
+    totals = {r["award_id"]: int(r["obligation"] * 100) for r in conn.execute("SELECT award_id, obligation FROM award_funding_control")}
     for r in conn.execute("SELECT award_id, federal_account, obligation FROM award_funding_line"):
         _add(lines.setdefault(r["award_id"], {}), r["federal_account"], r)
     for r in conn.execute("SELECT evidence, page_id FROM funding_line_source"):
@@ -102,9 +103,10 @@ def control_failures(conn):
     for award in conn.execute("SELECT award_id, evidence FROM award_funding").fetchall():
         key, stated = award["award_id"], controls.get(award["award_id"])
         if stated is None:
-            if len(pages.get(award["evidence"], ())) > 1:
+            if key in totals or len(pages.get(award["evidence"], ())) != 1:
                 result[key] = "control_missing"
-        elif any(lines.get(key, {}).get(a, 0) != stated.get(a, 0) for a in lines.get(key, {}).keys() | stated.keys()):
+        elif (sum(stated.values()) != totals[key] or lines.get(key, {}).keys() - stated.keys()
+              or any(lines.get(key, {}).get(a, 0) != cents for a, cents in stated.items())):
             result[key] = "control_differs"
     return result
 

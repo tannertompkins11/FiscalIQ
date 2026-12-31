@@ -42,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.10.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.11.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -439,6 +439,15 @@ def items_again(conn: Conn, ref: Annotated[list[Annotated[str, Query(max_length=
     now = {i["ref"]: i for i in _items(conn, [r for r in found if (r["org_id"], r["kind"], r["id"]) in set(wanted)])}
     return dict(dataset=db.dataset_kind(conn), checked_at=conn.execute("SELECT now() AS now").fetchone()["now"],
                 items=[dict(ref=r, available=r in now, item=now.get(r)) for r in dict.fromkeys(ref)])
+
+
+@app.get("/api/coverage")
+def coverage_batch(conn: Conn, sector: Sector | None = None):
+    """Return the ledger's coverage for all pilot years in one read snapshot."""
+    return rows(conn, """SELECT c.* FROM organization_coverage c
+        JOIN organization o ON o.id=c.org_id
+        WHERE %s::text IS NULL OR o.sector=%s
+        ORDER BY c.org_id, c.year""", (sector, sector))
 
 
 @app.get("/api/organizations/{org_id}/coverage")

@@ -186,6 +186,7 @@ def _funding_rows(out, award_id):
             number = first // size + 1
             body, page = out.post(FUNDING, dict(query, limit=size, page=number))
             require(body["page_metadata"]["page"] == number, "Invalid page")
+            require(body["page_metadata"]["hasNext"] is (number * size < len(amounts)), "Funding rows changed while reading")
             require([_amount(r) for r in body["results"]] == amounts[(number - 1) * size:number * size], "Funding rows changed while reading")
             found[first:end] = [(body["results"][n % size], page, n % size + 1) for n in range(first, end)]
         first = end
@@ -249,6 +250,11 @@ def capture_funding(award_ids, transport, capture=Capture):
             part[0].append(place)
             part[1] += amount
             part[2] += min(amount, 0)
+        # A rejected control must not look like a legacy single page with no control.
+        control = _control(out, award_id)
+        if control is None:
+            out.skip("award_control_unclear")
+            continue
         ordered = sorted(lines.items())
         out.add("award_funding", award_id, page, dict(
             award_id=award_id, recipient_uei=uei, total_obligation=money(detail["total_obligation"]),
@@ -260,11 +266,7 @@ def capture_funding(award_ids, transport, capture=Capture):
                    for (a, t, c, n, y, p, d), parts in ordered]),
             line_sources=[[dict(page=source, positions=places, obligation=money(net), reductions=money(down))
                            for source, (places, net, down) in sorted(parts.items())] for _, parts in ordered])
-        # Read after the rows, so a change while reading them shows as a difference.
-        if control := _control(out, award_id):
-            out.add("award_funding_control", award_id, *control)
-        else:
-            out.skip("award_control_unclear")
+        out.add("award_funding_control", award_id, *control)
         wanted |= {(key[0], key[4]) for key in lines if key[4] in FISCAL_YEARS}
     require(len(wanted) <= out.limits["account_years"], "Request fewer awards")
     for account, year in sorted(wanted):
