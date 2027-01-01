@@ -111,13 +111,22 @@ def propose(conn):
 
 def queue(conn):
     """Everything still needing a decision, including entities with no proposal."""
-    return conn.execute("""SELECT e.scheme, e.identifier, e.name, p.org_id, p.score, p.method, p.features
+    return conn.execute("""WITH stale AS MATERIALIZED (SELECT split_part(native_id, ':', 1) AS uei, count(*) AS n FROM refresh_standing
+          WHERE record_type IN ('recipient_profile', 'recipient_family', 'award_window') GROUP BY 1)
+        SELECT e.scheme, e.identifier, e.name, p.org_id, p.score, p.method, p.features,
+          CASE WHEN e.scheme='uei' THEN coalesce((SELECT n FROM stale WHERE uei=e.identifier), 0) ELSE 0 END AS refreshes_withheld
         FROM source_entity e LEFT JOIN mapping_proposal p USING (scheme, identifier)
         WHERE NOT EXISTS (SELECT 1 FROM approved_mapping a WHERE a.scheme=e.scheme AND a.identifier=e.identifier)
           AND NOT EXISTS (SELECT 1 FROM mapping_review r WHERE r.scheme=e.scheme AND r.identifier=e.identifier
                 AND r.decision='rejected' AND r.org_id=p.org_id)
           AND (p.org_id IS NOT NULL OR e.scheme='uei')
         ORDER BY coalesce(p.method='stated_parent', false) DESC, p.score DESC NULLS LAST, e.scheme, e.identifier""").fetchall()
+
+
+def refreshes(conn):
+    """Records whose newest reading was refused. Those still shown from an earlier reading come first."""
+    return conn.execute("""SELECT r.*, p.public_url, p.request, p.payload_sha256 FROM refresh_standing r JOIN source_page p ON p.id=r.page_id
+        ORDER BY r.standing, r.withheld_at, r.record_type, r.native_id""").fetchall()
 
 
 def quarantine(conn):

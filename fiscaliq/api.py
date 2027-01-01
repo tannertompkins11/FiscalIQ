@@ -42,7 +42,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.11.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.12.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -152,6 +152,9 @@ def funding(conn: Conn, org_id: str, fiscal_year: Year):
           LEFT JOIN x USING (award_id) LEFT JOIN s USING (award_id)
           WHERE NOT EXISTS (SELECT 1 FROM traced t WHERE t.award_id = c.award_id)) h
         GROUP BY reason ORDER BY awards DESC, reason""", dict(org=org_id, year=fiscal_year))
+    awards["not_refreshed"] = conn.execute("""SELECT count(*) AS n FROM organization_refresh r WHERE r.org_id=%s AND r.record_type='award_funding'
+        AND r.standing='earlier_snapshot' AND EXISTS (SELECT 1 FROM funding_line l WHERE l.award_id=r.native_id AND l.org_id=r.org_id AND l.fiscal_year=%s)""",
+                                            (org_id, fiscal_year)).fetchone()["n"]
     return dict(fiscal_year=fiscal_year, accounts=found, coverage=awards)
 
 
@@ -459,6 +462,20 @@ def coverage(conn: Conn, org_id: str):
     return result
 
 
+REFRESH_NOTICE = ("The source answered, but its answer failed a completeness check, so it was not loaded. Where an earlier reading exists it is still shown, "
+                  "and may be out of date. No amount from the refused answer is given.")
+
+
+@app.get("/api/organizations/{org_id}/refreshes")
+def refreshes(conn: Conn, org_id: str):
+    """Records behind an organization whose newest reading was refused, with the age of the reading still in use."""
+    if not conn.execute("SELECT 1 FROM organization WHERE id=%s", (org_id,)).fetchone():
+        raise HTTPException(404, "Unknown organization")
+    return dict(notice=REFRESH_NOTICE, refreshes=rows(conn, """SELECT r.record_type, r.native_id, r.reason, r.standing, r.withheld_at, r.last_valid_at, r.attempts,
+          p.public_url, p.request, p.retrieved_at, p.payload_sha256 FROM organization_refresh r JOIN source_page p ON p.id=r.page_id
+        WHERE r.org_id=%s ORDER BY r.standing, r.record_type, r.native_id""", (org_id,)))
+
+
 FAMILY_NOTICE = ("Search membership can change from year to year. It does not establish ownership or the parent on any action. "
                  "Amounts appear only for recipients approved for this organization for the full year.")
 
@@ -475,6 +492,7 @@ def recipients(conn: Conn, org_id: str, year: Year):
           (SELECT array_agg(DISTINCT m.relation ORDER BY m.relation) FROM approved_mapping m WHERE m.org_id=c.org_id AND m.scheme='uei' AND m.identifier=c.uei
             AND m.period && daterange(make_date(c.year, 1, 1), make_date(c.year + 1, 1, 1))) AS relations,
           c.status, c.actions, c.loaded, c.stated, CASE WHEN c.status IN ('matches','differs') THEN c.loaded - c.stated END AS difference, c.days, c.days_covered,
+          (SELECT r.withheld_at FROM organization_refresh r WHERE r.org_id=c.org_id AND r.record_type='recipient_family' AND r.native_id=c.uei||':'||c.year) AS refresh_withheld_at,
           p.public_url, p.request, p.retrieved_at, p.payload_sha256
         FROM recipient_year_check c LEFT JOIN source_entity e ON e.scheme='uei' AND e.identifier=c.uei LEFT JOIN provenance p ON p.id=c.evidence
         WHERE c.org_id=%(org)s AND c.year=%(year)s ORDER BY c.loaded DESC, c.uei""", params)

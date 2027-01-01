@@ -38,6 +38,7 @@ python -m fiscaliq capture-funding ../private_evidence                          
 python -m fiscaliq capture-fund-codes ../private_evidence                          # codes on approved awards, and their accounts
 python -m fiscaliq capture-laws ../private_evidence                                # enactment of laws named by those codes or by cited bills
 python -m fiscaliq capture-related ../private_evidence                             # bills related to cited bills that did not become law
+python -m fiscaliq refreshes                                                       # records whose newest reading was refused
 python -m fiscaliq law-queue
 python -m fiscaliq approve-law CODE LAW ACCOUNT --source-event EVENT --locator "Section and page" --reviewer "Full Name" --evidence-url URL --rationale "Evidence for this association"
 python -m fiscaliq capture-treasury-accounts ../private_evidence                   # Treasury accounts behind approved awards
@@ -138,6 +139,16 @@ Anything else is held, with its reason shown. Titles are never matched. Approval
 
 **The source's own totals check every award.** `award_funding_control` holds two figures USAspending works out itself, over rows with and without a fund code: the award's total and the total per federal account. They are read after the rows. An award whose lines differ from them in any account is held (`control_differs`). So is one read over several pages without a usable control (`control_missing`), which includes every multi-page award loaded before migration 0021 until it is captured again. These rules only take awards out. None admits an award that was held before. `/api/organizations/{id}/funding` counts the held awards by reason in `coverage.held`, without amounts (API 0.10.0).
 
+**Contract search, award histories and recipient families are read the same way.** `paging.py` holds the one reader for lists with ties.
+- *Contract search* is read by amount, no longer by date. The rows must equal the source's own count for the same search (`spending_by_transaction_count`). Before, an award whose only row was lost could go unnoticed if the repeated row belonged to a related recipient. Zero-dollar changes are common, so if a group of equal amounts fits no page, the dates are halved and each half is read. Each row has one date, so nothing is counted twice.
+- *Award histories* are sorted by date. A date that crosses a page is read again on a page that holds it.
+- *Recipient families* are sorted by amount, and many recipients tie at zero, where a loss changes no total. A listing is accepted if every tied group was read whole, or if every row has an identifier and none repeats. A listing of several pages is read twice and must be the same both times.
+- *Accounts under a fund code* are sorted by a unique identifier, so there are no ties. The identifiers must rise, every page but the last must be full, and the accounts must add up to the stated totals.
+
+Identical rows are never removed. Where a loss cannot be ruled out, the record is withheld.
+
+**A refused refresh is kept beside the last valid record.** If the source's answer fails a completeness check, the capture lists the record under `withheld` with a reason, and the other records in the batch go on. A list that moved while it was being read still stops the capture, because a retry is the answer. The loader stores the refusal in `withheld_refresh` with its source page. It changes no record and no total. `refresh_standing` lists records whose newest reading was refused: `earlier_snapshot` if an older valid one is still shown, `never_loaded` if there is none. A later complete reading clears the entry. The time of reading decides, not the order of loading, and a tie does not clear it. For contract windows, a later listing that covers all the dates also counts. `law-queue` and `queue` say which evidence is from an earlier reading. `/api/organizations/{id}/refreshes` gives the same for approved records, without amounts (API 0.12.0). A recipient that may be a person leaves only a count, unless a record of it is already in use.
+
 **What the award page's total covers is now recorded, and the rule on it is unchanged.** `award_funding_scope` compares rows with a code to the total on the award page, and rows without one to the source's total for all rows less that figure. `coded_only` means both parts match, yet the award is still held because its lines exceed the total on its page. Whether to admit such awards is a decision for review.
 
 **A capture too large for one session is replayed, not patched.** `--resumable` saves each accepted response in a private journal, cut down to the fields the connector uses. The next session runs the whole connector again from the start over the saved responses, so every check covers old and new pages alike. Entries are hash-chained, so an edited or reordered journal is refused; a half-written last line is dropped. On resuming, the last saved response is fetched again and must be the same. At the end, so must every saved response, middle pages included. Each was first read before the last one was saved and is read again after it, so if nothing differs they all held at one moment, unless a change was undone in between. This doubles the requests. They count against the budget and are saved as they pass. Any difference stops the capture. An unfinished journal cannot be loaded. Limits are 500 pages, 2,000 awards and 1,000 account-years.
@@ -189,6 +200,11 @@ Lobbyist names, filing descriptions, payee names and individual payees are dropp
 - Deletions are detected only for contract actions inside a recipient window. Contract actions have no version at the source, so retrieval time still orders them.
 - An award's own hash covers its detail page. Its funding pages are stored beside it since migration 0018. Awards loaded earlier need a new capture to gain them, and `lines_without_pages` counts those.
 - USAspending funding rows have no identifier. The separate totals would not show two offsetting edits within one account while a single-session capture is reading. A resumable capture rereads every page and would.
+- Some groups of equal values fit no page size, even groups smaller than a page. Those families, awards and single days are withheld. So is an award with more than about 100 actions on one date.
+- The count that checks a contract search is read after it. A row added in between withholds the window until it is captured again.
+- Two accounts that swap places in a fund-code listing between two pages, with equal amounts, would not be seen.
+- Drift in funding rows still stops the whole capture. It leaves no entry in `withheld_refresh`, because no file is written.
+- A saved case does not yet say that an item comes from an earlier reading.
 - The control totals name accounts, not program activities, periods or codes. Those rest on the reading order. Totals per code are checked against the award page where a law is linked.
 - `award_funding_control` keeps the address and hash of the response with the award's total. The response with the account totals is recorded only in the private staging file.
 - The account total stated on an award covers only rows with a fund code, on every award checked so far. Large, old awards also have rows without one, so they load but stay excluded as unreconciled. `funding_total_scope` counts awards where this explains the whole difference. The rule was not relaxed.
@@ -311,6 +327,22 @@ Private, read-only requests. Nothing was loaded or approved. Awards and amounts 
 | Resuming | One award that failed before was captured in 6 sessions: 22 responses, all 22 read again, no change. |
 
 The mismatch of 0.5% found on 29 December fits this fault. That award was not captured again, so the cause is likely, not confirmed.
+
+## Live check of contract search and other lists, 1 January 2027
+
+Read-only. Nothing was stored in this repository, loaded or approved.
+
+| Check | Result |
+|---|---|
+| Ties in contract search | One recipient and 15 days, 356 rows. Read by date at 70 rows a page, 3 rows came twice and 3 never came. At 100 rows a page nothing was lost, by luck. |
+| The new reading | 356 of 356 rows at both page sizes, equal to the source's count. 42 rows were zero-dollar. |
+| A small window end to end | 4 days, 46 requests, 22 actions. Search, count and histories agreed. |
+| Another window | Refused: an award now names a different recipient. This older rule stops the whole capture. |
+| Recipient families | Four recipients for 2024 agreed with their totals, each with a single row. A separate text search of 200 recipients over two pages was the same in both readings. |
+| Fund-code accounts | Six codes with 17 to 205 accounts: identifiers unique and rising, totals equal to the cent. |
+| Not completed | A 3-day window for a large recipient ran out of time. No multi-page family of a real parent was tested. |
+
+**Coded and uncoded amounts.** The USAspending glossary says the fund code applies to obligations from disaster or emergency appropriations, and that `Q` is the default for all other funding. So a row without a code is one where none was reported, not ordinary funding. Neither the glossary nor the data dictionary defines which rows `total_account_obligation` covers. `coded_only` awards stay excluded.
 
 ## Live check of recipient families, 30 December 2026
 

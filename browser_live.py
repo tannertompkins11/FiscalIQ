@@ -32,7 +32,16 @@ with sync_playwright() as p:
     assert "does not show why an award was made" in page.locator(".laws").inner_text()
     assert "Obligations reported in FY 2025" in page.locator(".funding").inner_text()
     # Every award left out is counted with its reason, and without an amount.
+    # The demo's newest reading of one award and one yearly total was refused. Both stay, marked as an earlier reading.
+    refused = page.get_by_role("table", name="Refreshes not accepted")
+    refused.locator("tbody tr").nth(1).wait_for()
+    assert refused.locator("tbody tr").count() == 2 and "$" not in refused.inner_text() and "Reading of 20" in refused.inner_text()
+    assert "1 award is shown from an earlier reading" in page.locator(".funding .not-refreshed").inner_text()
+    assert "was refused" in who.locator(".not-refreshed").inner_text()
+    if SHOTS:
+        page.locator(".refreshes").screenshot(path=f"{SHOTS}/refreshes.png")
     page.locator(".rank", has_text="Juniper Delta").click()
+    page.locator(".refreshes", has_text="None for this organization.").wait_for()
     page.locator(".held-awards", has_text="1 award: the stated total leaves out older rows without a fund code").wait_for()
     assert "$" not in page.locator(".held-awards").inner_text()
     page.locator(".rank", has_text="Meridian Vale").click()

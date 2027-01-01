@@ -27,6 +27,8 @@ def _write(sample, directory, name):
     with open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
         json.dump(sample, out, indent=2, default=str)
     print(f"{path}: {len(sample['records'])} unreviewed records, excluded {sample['excluded']}")
+    for item in sample.get("withheld") or ():
+        print(f"  withheld: {item['type']} {item['native_id']} ({item['reason']})")
 
 
 def _resumable(args, name, run):
@@ -109,6 +111,7 @@ def main(argv=None):
     p.add_argument("id"), p.add_argument("name"), p.add_argument("sector"), p.add_argument("--alias", action="append", default=[])
     sub.add_parser("propose", help="refresh name-based mapping proposals")
     sub.add_parser("queue", help="list entities awaiting a decision")
+    sub.add_parser("refreshes", help="list records whose newest reading was refused, and the earlier reading still in use")
     sub.add_parser("quarantine", help="list earlier approvals that an authenticated reviewer must repeat")
     for decision in ("approve", "reject"):
         p = sub.add_parser(decision)
@@ -274,7 +277,7 @@ def main(argv=None):
                 accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
                 accounts += reconcile.quarter_differences(conn) + reconcile.related_differences(conn)
                 accounts += reconcile.standing_differences(conn) + reconcile.source_page_differences(conn)
-                accounts += reconcile.control_differences(conn)
+                accounts += reconcile.control_differences(conn) + reconcile.refresh_differences(conn)
                 accounts += reconcile.family_differences(conn) + reconcile.recipient_year_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")
@@ -291,7 +294,12 @@ def main(argv=None):
                 for r in entities.queue(conn):
                     print(r["scheme"], r["identifier"], r["name"] or "(no name)", "->", r["org_id"] or "no proposal", "" if r["score"] is None else r["score"],
                           r["method"] or "", *(f"{k['uei']} in {', '.join(map(str, k['years'])) or 'no stated year'}" for k in (r["features"] or {}).get("links", ())),
-                          *(f"also linked to {o}" for o in (r["features"] or {}).get("also", ())), sep="\t")
+                          *(f"also linked to {o}" for o in (r["features"] or {}).get("also", ())),
+                          *([f"newest reading refused for {r['refreshes_withheld']} records; see refreshes"] if r["refreshes_withheld"] else []), sep="\t")
+            elif args.command == "refreshes":
+                for r in entities.refreshes(conn):
+                    print(r["record_type"], r["native_id"], r["reason"], r["standing"], f"refused {r['withheld_at']:%Y-%m-%d}",
+                          f"last valid reading {r['last_valid_at']:%Y-%m-%d}" if r["last_valid_at"] else "nothing in use", f"{r['attempts']} attempts", r["public_url"], sep="\t")
             elif args.command == "quarantine":
                 for r in entities.quarantine(conn):
                     print(r["review_id"], r["scheme"], r["identifier"], r["observed_name"] or "(no name)", r["org_id"], r["relation"],
@@ -300,7 +308,8 @@ def main(argv=None):
                     print(r["review_id"], "fund_code", r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["source_event"], sep="\t")
             elif args.command == "law-queue":
                 for r in laws.queue(conn):
-                    print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"], r["source_event"], sep="\t")
+                    print(r["fund_code"], r["law_id"], r["federal_account"], r["account_title"], r["status"], r["awards"], r["obligation"], r["text_url"],
+                          f"{r['awards_not_refreshed']} awards and {'the' if r['listing_not_refreshed'] else 'no'} account listing shown from an earlier reading", r["source_event"], sep="\t")
             elif args.command in LAW_DECISIONS:
                 _confirm(args.federal_account)
                 print("Review", laws.decide(conn, fund_code=args.fund_code, law_id=args.law_id, federal_account=args.federal_account,

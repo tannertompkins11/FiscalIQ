@@ -1,4 +1,4 @@
-import {createContext,useContext,useEffect,useState} from "react"
+import {createContext,useContext,useEffect,useState,type ReactNode} from "react"
 import {ChainPanel} from "./chains"
 import {Explorer} from "./explorer"
 import {openCases,SaveButton} from "./cases"
@@ -18,7 +18,7 @@ type Coverage = {year:number,contract_days:number|null,contract_days_covered:num
   lobbying_quarters:number,pac_refunds_reported:string|null,pac_reports_without_refund_data:number}
 type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
   awards:number,obligation:string,account_share:string|null}
-type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null,held:{reason:string,awards:number}[]}}
+type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null,not_refreshed:number,held:{reason:string,awards:number}[]}}
 type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
   awards:number,obligation:string,text_url:string,locator:string}
 type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
@@ -27,7 +27,9 @@ type Appropriation = {law_id:string,provision_key:string,law_title:string,enacte
   budgetary_resources:string|null,crosswalk_url:string,crosswalk_locator:string,text_url:string}
 type Appropriations = {fiscal_year:number,appropriations:Appropriation[],accounts:{federal_account:string,account_title:string,linked:boolean}[]}
 type Origin = {public_url:string,retrieved_at:string,payload_sha256:string}
-type Recipient = Partial<Origin> & {uei:string,name:string,relations:string[],status:string,actions:number,loaded:string,stated:string|null,difference:string|null,days:number,days_covered:number}
+type Recipient = Partial<Origin> & {uei:string,name:string,relations:string[],status:string,actions:number,loaded:string,stated:string|null,difference:string|null,days:number,days_covered:number,refresh_withheld_at:string|null}
+type Refresh = Origin & {record_type:string,native_id:string,reason:string,standing:string,withheld_at:string,last_valid_at:string|null,attempts:number}
+type Refreshes = {notice:string,refreshes:Refresh[]}
 type Family = Origin & {searched_uei:string,name:string,has_unidentified:boolean,members:number,standings:{standing:string,recipients:number,obligation:string|null}[]}
 type Recipients = {year:number,notice:string,recipients:Recipient[],families:Family[]}
 type Rec = {id:string,on_date:string,amount:string,detail:string,source:string,public_url:string,total_records:number}
@@ -91,6 +93,7 @@ function Accounts({data,year}:{data:Funding,year:number}){
       :<p>No account funding is available for this fiscal year.</p>}
     <p>{c.traced} of {c.awards} {c.awards===1?"award":"awards"} with activity in FY {year} {c.traced===1?"has":"have"} funding lines that match the total stated on the award.
       {gap&&<> Over their lifetime, accounts explain {usd(c.account_obligation)} of {usd(c.award_obligation)} obligated on those awards.</>}</p>
+    {c.not_refreshed>0&&<p className="not-refreshed">{c.not_refreshed} {c.not_refreshed===1?"award is":"awards are"} shown from an earlier reading, because the newest one failed a completeness check.</p>}
     {c.held.length>0&&<div className="held-awards"><p>Not counted here:</p><ul>{c.held.map(h=><li key={h.reason}>{h.awards} {h.awards===1?"award":"awards"}: {untraced[h.reason]??h.reason}.</li>)}</ul></div>}</>
 }
 
@@ -134,7 +137,7 @@ function RecipientPanel({data,year}:{data:Recipients,year:number}){
     {data.recipients.length?<div className="scroll"><table aria-label="Recipient totals"><thead><tr><th>Recipient</th><th className="num">Loaded obligations</th><th className="num">USAspending total</th><th className="num">Difference</th><th>Result</th><th>Evidence</th></tr></thead>
       <tbody>{data.recipients.map(r=>{const [tone,text]=verdict(r),compared=r.status==="matches"||r.status==="differs"
         return <tr key={r.uei}><td>{r.name}<br/><span>{r.uei}, {r.relations.map(v=>relations[v]??v).join(", ")}</span></td><td className="sum">{usd(r.loaded)}</td><td className="sum">{r.stated===null?"—":usd(r.stated)}</td>
-          <td className="sum">{compared?usd(r.difference):"—"}</td><td><span className={`match ${tone}`}>{text}</span></td><td><Cite o={r}/></td></tr>})}</tbody></table></div>
+          <td className="sum">{compared?usd(r.difference):"—"}</td><td><span className={`match ${tone}`}>{text}</span></td><td><Cite o={r}/>{r.refresh_withheld_at&&<><br/><span className="not-refreshed">Earlier reading. The one of {r.refresh_withheld_at.slice(0,10)} was refused.</span></>}</td></tr>})}</tbody></table></div>
       :<p>No approved contract recipient for this year.</p>}
     {data.families.map(f=><section className="family" key={f.searched_uei}><h3>Recipients returned by the search for {f.name}, {year}</h3>
       <p>{f.members} {f.members===1?"recipient":"recipients"} · <Link url={f.public_url}/></p>
@@ -142,6 +145,21 @@ function RecipientPanel({data,year}:{data:Recipients,year:number}){
         return s&&<div className="pair" key={k}><span>{label} · {s.recipients}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>})}
       {f.has_unidentified&&<div className="pair"><span>No identifier in the source</span><b>Withheld</b></div>}</section>)}
     <p>{data.notice}{data.families.length>1&&" The groups above can overlap, so they are never added."}</p></>
+}
+
+const refreshed:Record<string,string> = {award_window:"Contract actions",award_funding:"Award funding",recipient_profile:"Recipient profile",recipient_family:"Yearly recipient total",fund_code_listing:"Accounts under a fund code"}
+const refused:Record<string,string> = {search_rows_not_separable:"Too many equal amounts to read without loss",search_count_differs:"Rows read differ from the source's own count",award_history_not_separable:"Too many actions on one date to read without loss",
+  search_and_history_disagree:"Search and award history list different actions",family_rows_not_separable:"Too many equal amounts to read without loss",family_total_differs:"Recipients do not add up to the stated total",
+  listing_total_differs:"Accounts do not add up to the stated total",funding_rows_not_separable:"Too many equal amounts to read without loss",award_control_unclear:"The source's own totals contradict each other",
+  no_account_data:"The source gave no account data",organization_status_unresolved:"Not shown to be an organization",recipient_not_listed:"The source no longer lists this recipient"}
+
+/** Records whose newest reading was refused. They must not pass for current ones. */
+function RefreshTable({data}:{data:Refreshes}){
+  return <section className="refreshes"><h3>Refreshes that were not accepted</h3>
+    {data.refreshes.length?<><p>{data.notice}</p><div className="scroll"><table aria-label="Refreshes not accepted"><thead><tr><th>Record</th><th>Reason</th><th>Refused</th><th>Shown instead</th><th>Evidence</th></tr></thead>
+      <tbody>{data.refreshes.map(r=><tr key={r.record_type+r.native_id}><td>{refreshed[r.record_type]??r.record_type}<br/><span>{r.native_id}</span></td><td>{refused[r.reason]??r.reason}</td>
+        <td className="date">{r.withheld_at.slice(0,10)}{r.attempts>1&&<><br/><span>{r.attempts} attempts</span></>}</td><td>{r.last_valid_at?`Reading of ${r.last_valid_at.slice(0,10)}`:"Nothing"}</td><td><Link url={r.public_url}/></td></tr>)}</tbody></table></div></>
+      :<p>None for this organization.</p>}</section>
 }
 
 const parts:[string,string][] = [["records","Source records"],["recipients","Contract recipients"],["funding","Federal accounts"],["laws","Enacted laws"],["chains","Cited bills"],["coverage","Data coverage"]]
@@ -167,12 +185,13 @@ function Pages({meta,retry}:{meta:Meta,retry:()=>void}){
   const funding=useApi<Funding>(org&&overview?`/api/organizations/${org.org_id}/funding?fiscal_year=${year}`:null)
   const laws=useApi<Laws>(org&&overview?`/api/organizations/${org.org_id}/laws?fiscal_year=${year}`:null)
   const enacted=useApi<Appropriations>(org&&overview?`/api/organizations/${org.org_id}/appropriations?fiscal_year=${year}`:null)
+  const refreshes=useApi<Refreshes>(org&&overview?`/api/organizations/${org.org_id}/refreshes`:null)
   const now=org&&covers.all[org.org_id]?.find(c=>c.year===year),extent=now&&covered(now,metric)
   const gaps=(id:string,y:number)=>Object.fromEntries(keys.flatMap(k=>{const c=covers.all[id]?.find(c=>c.year===y),e=c&&covered(c,k);return e?.part?[[k,e.text]]:[]}))
   const rows:Row[]=list.map(o=>({id:o.org_id,name:o.name,sector:o.sector,now:{obligations:o.obligations,lobbying:o.lobbying,contributions:o.contributions},
     before:{obligations:o.prior_obligations,lobbying:o.prior_lobbying,contributions:o.prior_contributions},partial:gaps(o.org_id,year),partialBefore:first?{}:gaps(o.org_id,year-1)}))
   const row=rows.find(r=>r.id===org?.org_id),total=totals.data?.[metric]??null
-  const error=orgs.error??totals.error??before.error??(covers.error||undefined)??quarters.error??records.error??funding.error??laws.error??enacted.error??recipients.error
+  const error=orgs.error??totals.error??before.error??(covers.error||undefined)??quarters.error??records.error??funding.error??laws.error??enacted.error??recipients.error??refreshes.error
   const ready=orgs.data&&(totals.data||totals.error)&&covers.ready
   const points:Point[]=(quarters.data??[]).map((q,i)=>{const y=Number(q.quarter_start.slice(0,4)),n=i%4+1,c=org&&covers.all[org.org_id]?.find(c=>c.year===y)
     return {key:q.quarter_start,short:`Q${n}`,name:`${y} Q${n}`,group:n===1?String(y):undefined,value:q[metric],now:y===year,partial:!!c&&covered(c,metric).part}})
@@ -224,15 +243,15 @@ function Pages({meta,retry}:{meta:Meta,retry:()=>void}){
         {enacted.data&&enacted.data.accounts.length>0&&<AppropriationTable data={enacted.data} year={year}/>}
       </Part>
       <ChainPanel org={org.org_id} year={year}/>
-      <CoveragePart meta={meta}/></div></div></>}
+      <CoveragePart meta={meta}>{refreshes.data?<RefreshTable data={refreshes.data}/>:<Wait e={refreshes.error}/>}</CoveragePart></div></div></>}
       {!overview&&<details className="section coverage-more"><summary>What is loaded and what is left out</summary><CoverageLists meta={meta}/></details>}
       <footer><p>{meta.notice} Obligations are commitments, not payments.</p></footer>
     </main></>
 }
 const Wait=({e}:{e?:string})=>e?<p className="empty">Not loaded.</p>:<Pending/>
-function CoveragePart({meta}:{meta:Meta}){
+function CoveragePart({meta,children}:{meta:Meta,children:ReactNode}){
   return <Part id="coverage" className="records" title="What is loaded and what is left out" scope="All loaded years">
-    <CoverageLists meta={meta}/></Part>
+    {children}<CoverageLists meta={meta}/></Part>
 }
 function CoverageLists({meta}:{meta:Meta}){
   return <div className="two"><section><h3>Sources</h3><dl className="facts">{meta.sources.map(s=><div key={s.source}><dt>{s.source}</dt><dd>{s.records} records, {s.last_success.slice(0,10)}</dd></div>)}</dl></section>

@@ -80,7 +80,7 @@ class Capture:
 
     def __init__(self, source, scope, transport):
         self.source, self.scope, self.transport = source, scope, transport
-        self.pages, self.records, self.excluded = [], [], {}
+        self.pages, self.records, self.excluded, self.withheld = [], [], {}, []
 
     def get(self, base, params=()):
         params = list(params.items()) if isinstance(params, dict) else list(params)
@@ -126,9 +126,15 @@ class Capture:
     def skip(self, reason):
         self.excluded[reason] = self.excluded.get(reason, 0) + 1
 
+    def withhold(self, kind, native_id, reason):
+        """The source answered, but not in a way that supports this record. Kept by name, so that a stored
+        version of it is not taken for current. Dated by the last response read for it."""
+        self.skip(reason)
+        self.withheld.append(dict(type=kind, native_id=native_id, reason=reason, page=len(self.pages) - 1))
+
     def result(self):
         return dict(status="unreviewed", source=self.source, scope=self.scope, pages=self.pages,
-                    records=self.records, excluded=self.excluded)
+                    records=self.records, excluded=self.excluded, withheld=self.withheld)
 
 
 def money(value):

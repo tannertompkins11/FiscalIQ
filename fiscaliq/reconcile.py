@@ -417,6 +417,34 @@ def source_page_differences(conn):
     return wrong
 
 
+def refreshes(conn):
+    """{(record type, id): (standing, reason, attempts)} for records whose newest reading was refused, worked out without the SQL view."""
+    valid, windows, tried = {}, [], {}
+    for r in conn.execute("SELECT record_type, native_id, last_seen_at FROM provenance WHERE source='USAspending'"):
+        key = r["record_type"], r["native_id"]
+        valid[key] = max(valid.get(key, r["last_seen_at"]), r["last_seen_at"])
+    for r in conn.execute("SELECT recipient_uei, start_date, end_date, last_seen_at FROM award_window w JOIN provenance p ON p.id=w.evidence"):
+        windows.append((r["recipient_uei"], r["start_date"], r["end_date"], r["last_seen_at"]))
+    for r in conn.execute("SELECT * FROM withheld_refresh ORDER BY observed_at, id"):
+        tried.setdefault((r["record_type"], r["native_id"]), []).append(r)
+    result = {}
+    for key, attempts in tried.items():
+        times = [valid[key]] if key in valid else []
+        if key[0] == "award_window":
+            uei, first, last = key[1].split(":")
+            times += [seen for u, a, b, seen in windows if u == uei and a <= date.fromisoformat(first) and b >= date.fromisoformat(last)]
+        since = [a for a in attempts if not times or a["observed_at"] >= max(times)]
+        if since:
+            result[key] = "earlier_snapshot" if times else "never_loaded", since[-1]["reason"], len(since)
+    return result
+
+
+def refresh_differences(conn):
+    """Refused refreshes where the view and this calculation disagree."""
+    sql = {(r["record_type"], r["native_id"]): (r["standing"], r["reason"], r["attempts"]) for r in conn.execute("SELECT * FROM refresh_standing")}
+    return _unequal(sql, refreshes(conn))
+
+
 def _year(year):
     return date(year, 1, 1), date(year + 1, 1, 1)
 
@@ -594,7 +622,7 @@ def export(conn, directory):
         raise ValueError("Export outside the repository")
     if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn) \
             or approval_differences(conn) or citation_differences(conn) or quarter_differences(conn) or related_differences(conn) \
-            or standing_differences(conn) or source_page_differences(conn) or control_differences(conn):
+            or standing_differences(conn) or source_page_differences(conn) or control_differences(conn) or refresh_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")

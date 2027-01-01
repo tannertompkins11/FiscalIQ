@@ -4,7 +4,7 @@ Names, descriptions and raw responses are discarded. Outlays are not kept: agenc
 running totals within a fiscal year, so adding the monthly rows would count the same money again.
 """
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
 import re
@@ -12,12 +12,13 @@ import re
 from usaspending import BASE, CATEGORIES, HISTORY, SEARCH
 
 from .journal import JournaledCapture
+from .paging import PER_PAGE, ordered, pages
 from .transport import Capture, money, require, text
 
 FUNDING = BASE + "awards/funding/"
 ROLLUP = BASE + "awards/funding_rollup/"  # One total over every funding row of an award.
 ACCOUNTS = BASE + "awards/accounts/"  # The same rows, totalled by federal account.
-PER_PAGE = 100
+COUNT = BASE + "search/spending_by_transaction_count/"  # How many rows a search has, by kind of award.
 MAX_DAYS = 92
 FIRST, LAST = date(2023, 1, 1), date(2025, 12, 31)
 FISCAL_YEARS = range(2023, 2026)
@@ -42,6 +43,8 @@ def keep(url, body):
         return {n: row[n] for n in names if n in row}
     if url in KEPT:
         return dict(results=[pick(r, KEPT[url]) for r in body["results"]], page_metadata=pick(body["page_metadata"], ("page", "hasNext")))
+    if url == COUNT:
+        return dict(results=pick(body["results"], ("contracts",)))
     if url == ROLLUP:
         return pick(body, ("total_transaction_obligated_amount", "federal_account_count"))
     if "/federal_accounts/" in url:
@@ -58,20 +61,6 @@ def journal(path, budget):
     return partial(JournaledCapture, path=path, keep=keep, budget=budget)
 
 
-def _pages(out, url, query):
-    """Every row of a paged list, with its page and its place on that page."""
-    for number in range(1, out.limits["pages"] + 1):
-        body, page = out.post(url, dict(query, limit=PER_PAGE, page=number))
-        rows, meta = body["results"], body["page_metadata"]
-        require(meta["page"] == number and isinstance(rows, list) and len(rows) <= PER_PAGE, "Invalid page")
-        require(type(meta["hasNext"]) is bool and (rows or not meta["hasNext"]), "Inconsistent continuation")
-        for place, row in enumerate(rows, 1):
-            yield row, page, place
-        if not meta["hasNext"]:
-            return
-    raise ValueError("Page budget exceeded; use --resumable for a larger award")
-
-
 def _award(out, award_id):
     require(AWARD.fullmatch(award_id), "Unexpected award")
     body, page = out.get(f"{BASE}awards/{award_id}/")
@@ -80,27 +69,72 @@ def _award(out, award_id):
     return body, recipient["recipient_uei"], page, bool(CATEGORIES.intersection(recipient["business_categories"]))
 
 
+def _search(out, uei, start, end):
+    """Every search row of a date range, each exactly once, or None if that cannot be shown.
+
+    Zero-dollar changes are common, so a group of equal amounts can be larger than any page. The range is then
+    halved: each row has one date, so the halves share none. One day with such a group cannot be settled."""
+    query = dict(filters=_filters(uei, start, end), fields=["Action Date", "Transaction Amount", "Recipient UEI", "Mod", "Awarding Agency"],
+                 sort="Transaction Amount", order="asc")
+    found, settled = ordered(out, SEARCH, query, lambda r: Decimal(money(r["Transaction Amount"])), what="Search rows", limit=PER_PAGE)
+    if settled:
+        rows = [row for row, _, _ in found]
+        require(all(start <= date.fromisoformat(r["Action Date"]) <= end for r in rows), "Unexpected search scope")
+        return rows
+    if start == end:
+        return None
+    middle = start + (end - start) // 2
+    first = _search(out, uei, start, middle)
+    second = None if first is None else _search(out, uei, middle + timedelta(days=1), end)
+    return None if second is None else first + second
+
+
+def _filters(uei, start, end):
+    return dict(recipient_search_text=[uei], award_type_codes=list("ABCD"), time_period=[dict(start_date=str(start), end_date=str(end))])
+
+
+def _history(out, award_id, start, end):
+    """The award's own actions in the window, or None if the source cannot show all of them. Newest first."""
+    found, settled = ordered(out, HISTORY, dict(award_id=award_id, sort="action_date", order="desc"), lambda r: date.fromisoformat(r["action_date"]),
+                             what="Award actions", descending=True, limit=PER_PAGE, stop=lambda day: day < start)
+    history = []
+    for row, page, _ in found if settled else ():
+        if start <= date.fromisoformat(row["action_date"]) <= end:
+            require(row["type"] in ("A", "B", "C", "D"), "Unexpected transaction type")
+            history.append(((row["action_date"], text(row["modification_number"]), money(row["federal_action_obligation"])), row["id"], page))
+    return history if settled else None
+
+
 def capture_window(uei, start, end, transport, capture=Capture):
-    """Every contract action for one UEI in a date range, or nothing at all.
+    """Every contract action for one UEI in a date range, or a withheld window with no action at all.
 
     Search results have no transaction ID. For each award, the search rows and the award's own history
     must list the same actions in the window. That proves the match and exposes rows lost in paging.
+    An award whose every row was lost would leave no trace there, least of all when the repeated row belongs to
+    a related recipient. So the source's own count for the same search must equal the rows read.
     """
     require(UEI.fullmatch(uei), "Invalid UEI")
     require(FIRST <= start <= end <= LAST, "Outside pilot")
     require((end - start).days < MAX_DAYS, f"Use a window of at most {MAX_DAYS} days")
     out = capture("USAspending", dict(recipient_uei=uei, start=str(start), end=str(end)), transport)
-    query = dict(filters=dict(recipient_search_text=[uei], award_type_codes=list("ABCD"),
-                              time_period=[dict(start_date=str(start), end_date=str(end))]),
-                 fields=["Action Date", "Transaction Amount", "Recipient UEI", "Mod", "Awarding Agency"],
-                 sort="Action Date", order="asc")
+    window = f"{uei}:{start}:{end}"
+
+    def withheld(reason):
+        out.withhold("award_window", window, reason)
+        return out.result()
+    rows = _search(out, uei, start, end)
+    if rows is None:
+        return withheld("search_rows_not_separable")
+    counted, _ = out.post(COUNT, dict(filters=_filters(uei, start, end)))
+    require(type(counted["results"]["contracts"]) is int, "Invalid count")
+    if counted["results"]["contracts"] != len(rows):
+        return withheld("search_count_differs")
     awards = {}
-    for row, _, _ in _pages(out, SEARCH, query):
+    for row in rows:
         require(UEI.fullmatch(row["Recipient UEI"] or ""), "Search recipient unresolved")
         if row["Recipient UEI"] != uei:
             out.skip("other_recipient")  # The search also matches related recipients; those need their own review.
             continue
-        require(start <= date.fromisoformat(row["Action Date"]) <= end, "Unexpected search scope")
         action = (row["Action Date"], text(row["Mod"]), money(row["Transaction Amount"]))
         awards.setdefault(row["generated_internal_id"], []).append((action, text(row["Awarding Agency"])))
     require(len(awards) <= out.limits["awards"], "Use a shorter window")
@@ -114,29 +148,22 @@ def capture_window(uei, start, end, transport, capture=Capture):
     for award_id, hits in sorted(awards.items()):
         agencies = {agency for _, agency in hits}
         require(len(agencies) == 1, "Awarding agency is ambiguous")
-        history = []
-        for row, page, _ in _pages(out, HISTORY, dict(award_id=award_id, sort="action_date", order="desc")):
-            when = date.fromisoformat(row["action_date"])
-            if when < start:
-                break
-            if when <= end:
-                require(row["type"] in ("A", "B", "C", "D"), "Unexpected transaction type")
-                history.append(((row["action_date"], text(row["modification_number"]),
-                                 money(row["federal_action_obligation"])), row["id"], page))
-        require(Counter(a for a, _ in hits) == Counter(a for a, _, _ in history),
-                "Search and award history disagree")
+        history = _history(out, award_id, start, end)
+        if history is None:
+            return withheld("award_history_not_separable")
+        if Counter(a for a, _ in hits) != Counter(a for a, _, _ in history):
+            return withheld("search_and_history_disagree")
         for (day, modification, amount), key, page in history:
             require(isinstance(key, str) and key.startswith("CONT_TX_"), "Invalid transaction ID")
             require(key not in found, "Repeated transaction")
-            found[key] = Decimal(amount)
-            out.add("award_action", key, page, dict(
-                transaction_id=key, award_id=award_id, recipient_uei=uei, awarding_agency=next(iter(agencies)),
-                action_date=day, modification=modification, obligation=amount))
-    window = f"{uei}:{start}:{end}"
+            found[key] = page, dict(transaction_id=key, award_id=award_id, recipient_uei=uei, awarding_agency=next(iter(agencies)),
+                                    action_date=day, modification=modification, obligation=amount)
+    for key, (page, fields) in found.items():
+        out.add("award_action", key, page, fields)
     # Dated by the first search page, so an action seen while paging is never older than its window.
     out.add("award_window", window, 0, dict(
         window_id=window, recipient_uei=uei, start_date=str(start), end_date=str(end),
-        net_obligation=money(sum(found.values(), Decimal(0))),
+        net_obligation=money(sum((Decimal(f["obligation"]) for _, f in found.values()), Decimal(0))),
         transactions=[dict(transaction_id=k) for k in sorted(found)]))
     return out.result()
 
@@ -160,37 +187,10 @@ def _amount(row):
 def _funding_rows(out, award_id):
     """Every funding row that carries an obligation, each exactly once, with its page and place. None if that cannot be shown.
 
-    Rows have no identifier, and the source breaks ties in its sort order differently on each page. So a row can
-    come twice while its neighbour never comes. In order of amount the amount at every place is fixed, and only
-    rows of equal amount can change places. Such a group is read whole when one page holds all of it. A group
-    that crosses a page boundary is read again with a page size that does hold it.
-    """
-    query = dict(award_id=award_id, sort="transaction_obligated_amount", order="asc")
-    found, amounts = [], []
-    for row, page, place in _pages(out, FUNDING, query):
-        require(place == len(found) % PER_PAGE + 1, "A page before the last was not full")
-        require(all(type(row[k]) is int for k in ("reporting_fiscal_year", "reporting_fiscal_month")), "Funding row lacks a period")
-        found.append((row, page, place))
-        amounts.append(_amount(row))
-    count = next((n for n, a in enumerate(amounts) if a is None), len(amounts))  # Outlay-only rows come last.
-    require(all(a is None for a in amounts[count:]) and all(a <= b for a, b in zip(amounts[:count], amounts[1:count])),
-            "Funding rows are out of order")  # Rows moved between pages while reading.
-    first = 0
-    for end in range(1, count + 1):
-        if end < count and amounts[end] == amounts[first]:
-            continue
-        if first // PER_PAGE != (end - 1) // PER_PAGE:
-            size = next((n for n in range(PER_PAGE, end - first - 1, -1) if first // n == (end - 1) // n), None)
-            if size is None:
-                return None
-            number = first // size + 1
-            body, page = out.post(FUNDING, dict(query, limit=size, page=number))
-            require(body["page_metadata"]["page"] == number, "Invalid page")
-            require(body["page_metadata"]["hasNext"] is (number * size < len(amounts)), "Funding rows changed while reading")
-            require([_amount(r) for r in body["results"]] == amounts[(number - 1) * size:number * size], "Funding rows changed while reading")
-            found[first:end] = [(body["results"][n % size], page, n % size + 1) for n in range(first, end)]
-        first = end
-    return found[:count]
+    Rows have no identifier, so they are read in order of amount; see paging.py. Outlay-only rows come last."""
+    found, settled = ordered(out, FUNDING, dict(award_id=award_id, sort="transaction_obligated_amount", order="asc"), _amount, what="Funding rows", limit=PER_PAGE)
+    require(all(type(row[k]) is int for row, _, _ in found for k in ("reporting_fiscal_year", "reporting_fiscal_month")), "Funding row lacks a period")
+    return [f for f in found if _amount(f[0]) is not None] if settled else None
 
 
 def _control(out, award_id):
@@ -200,7 +200,7 @@ def _control(out, award_id):
     without a fund code, which the total on the award page leaves out. None if the two do not agree."""
     whole, page = out.post(ROLLUP, dict(award_id=award_id))
     accounts = {}
-    for row, _, _ in _pages(out, ACCOUNTS, dict(award_id=award_id, sort="federal_account", order="asc")):
+    for row, _, _ in pages(out, ACCOUNTS, dict(award_id=award_id, sort="federal_account", order="asc"), limit=PER_PAGE):
         account, amount = row["federal_account"], row["total_transaction_obligated_amount"]
         if not ACCOUNT.fullmatch(account or "") or account in accounts:
             return None
@@ -226,14 +226,14 @@ def capture_funding(award_ids, transport, capture=Capture):
     require(organizations, "Organization status unresolved")
     for award_id, (detail, uei, page, _) in details.items():
         if uei not in organizations:
-            out.skip("organization_status_unresolved")  # Nothing about this recipient is kept.
+            out.withhold("award_funding", award_id, "organization_status_unresolved")  # Nothing about this recipient is kept.
             continue
         if detail["total_account_obligation"] is None:
-            out.skip("no_account_data")
+            out.withhold("award_funding", award_id, "no_account_data")
             continue
         rows = _funding_rows(out, award_id)
         if rows is None:
-            out.skip("funding_rows_not_separable")  # More equal amounts than one page can hold.
+            out.withhold("award_funding", award_id, "funding_rows_not_separable")  # More equal amounts than one page can hold.
             continue
         lines = {}
         for row, source, place in rows:
@@ -253,7 +253,7 @@ def capture_funding(award_ids, transport, capture=Capture):
         # A rejected control must not look like a legacy single page with no control.
         control = _control(out, award_id)
         if control is None:
-            out.skip("award_control_unclear")
+            out.withhold("award_funding", award_id, "award_control_unclear")
             continue
         ordered = sorted(lines.items())
         out.add("award_funding", award_id, page, dict(

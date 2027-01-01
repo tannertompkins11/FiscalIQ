@@ -96,10 +96,18 @@ def _funding(n, year, whole=False):
 
 def funding_page(rows, body):
     """One page as USAspending serves it: ordered by amount, outlay-only rows last, ties in an order of their own on every page."""
+    def key(row):
+        amount = row["transaction_obligated_amount"]
+        return amount is None, Decimal(str(amount or 0))
+    return served(rows, body, key)
+
+
+def served(rows, body, key, descending=False):
+    """One page of a sorted list. Like the real source, it breaks ties differently for every page and page size."""
     size, number = body["limit"], body["page"]
-    order = sorted(range(len(rows)), key=lambda n: ((a := rows[n]["transaction_obligated_amount"]) is None, Decimal(str(a or 0)), sha256(f"{size}:{number}:{n}".encode()).digest()))
-    chosen = order[(number - 1) * size:number * size]
-    return dict(results=[rows[n] for n in chosen], page_metadata=dict(page=number, hasNext=number * size < len(rows)))
+    order = sorted(range(len(rows)), key=lambda n: sha256(f"{size}:{number}:{n}".encode()).digest())
+    order.sort(key=lambda n: key(rows[n]), reverse=descending)
+    return dict(results=[rows[n] for n in order[(number - 1) * size:number * size]], page_metadata=dict(page=number, hasNext=number * size < len(rows)))
 
 
 def funding_totals(url, rows, body):
@@ -114,12 +122,13 @@ def funding_totals(url, rows, body):
 
 def _awards(url, body=None):
     """The recipient-window, award-detail, account-funding and federal-account endpoints."""
-    if url == usaspending.SEARCH:
+    if url in (usaspending.SEARCH, spending.COUNT):
         n, span = int(body["filters"]["recipient_search_text"][0][-5:]), body["filters"]["time_period"][0]
         year = int(span["start_date"][:4])
         rows = [{"generated_internal_id": f"CONT_AWD_SIM_{n}_{year}", "Action Date": str(date(year, *day)), "Mod": f"P{k}",
                  "Recipient UEI": uei(n), "Transaction Amount": _actions(n, year)[k], "Awarding Agency": AGENCIES[n % 3]}
                 for k, day in enumerate(DAYS) if span["start_date"] <= str(date(year, *day)) <= span["end_date"]]
+        return json.dumps(search_page(url, rows, body)).encode()
     elif url == usaspending.HISTORY:
         body = json.loads(_spending(url, body))
         body["results"].reverse()  # Newest first, as requested.
@@ -151,7 +160,23 @@ def _awards(url, body=None):
                                account_obligations_by_defc=[dict(code=c, amount=v) for c, v in tagged.items()], total_account_obligation=stated,
                                total_obligation=total + (1_000_000 if n == 2 else 0),
                                recipient=dict(recipient_uei=uei(n), business_categories=["Limited Liability Corporation"]))).encode()
-    return json.dumps(dict(results=rows, page_metadata=dict(page=1, hasNext=False))).encode()
+
+
+def search_page(url, rows, body):
+    """Contract search over the given rows, or the source's own count of them."""
+    if url == spending.COUNT:
+        return dict(results=dict(contracts=len(rows), grants=0, idvs=0))
+    return served(rows, body, lambda r: Decimal(str(r[body["sort"]])) if body["sort"] == "Transaction Amount" else r[body["sort"]], body["order"] == "desc")
+
+
+def _unclear(url, body=None):
+    """The same source on a later day. Its totals no longer fit its own lists, so a refresh has to be refused."""
+    page = json.loads(_families(url, body) if "recipient/" in url or url == recipients.TOTAL else _awards(url, body))
+    if url == spending.ROLLUP:
+        page["federal_account_count"] += 1
+    elif url == recipients.TOTAL:
+        page["results"][0]["aggregated_amount"] += 1_000_000
+    return json.dumps(page).encode()
 
 
 def _parent(n):
@@ -179,8 +204,8 @@ def _families(url, body=None):
             for k in dict.fromkeys((n, 101, 102, 8)) if k == n or _parent(k) == n]
     if url == recipients.TOTAL:
         return json.dumps(dict(results=[dict(aggregated_amount=sum(v for _, v in rows), time_period=dict(calendar_year=str(year)))])).encode()
-    return json.dumps(dict(page_metadata=dict(page=1, hasNext=False), results=[
-        dict(recipient_id=f"sim-{k}-C", uei=uei(k), name=_named(k).upper(), amount=v) for k, v in rows])).encode()
+    return json.dumps(served([dict(recipient_id=f"sim-{k}-C", uei=uei(k), name=_named(k).upper(), amount=v) for k, v in rows],
+                             body, lambda r: r["amount"], descending=True)).encode()
 
 
 def _laws(url, body=None):
@@ -191,7 +216,7 @@ def _laws(url, body=None):
             urls=[f"http://www.govinfo.gov/content/pkg/PLAW-{p.split()[-1].replace('-', 'publ')}/pdf/x.pdf" for p in named] if "P.L." in named[0] else None)
             for code, named in FUND_CODES.items()])).encode()
     if url == laws.ACCOUNTS:
-        rows = [dict(code=f"999-{k:04}", description=f"Simulated Account {k}", obligation=k * 700_000_000,
+        rows = [dict(id=k, code=f"999-{k:04}", description=f"Simulated Account {k}", obligation=k * 700_000_000,
                      total_budgetary_resources=k * 900_000_000,
                      children=[dict(code=f"999-X-{k:04}-000", obligation=k * 700_000_000, total_budgetary_resources=k * 900_000_000)])
                 for k in (1, 2, 3)]
@@ -422,6 +447,9 @@ def captures():
     yield _mark(laws.capture_laws(["118-9901", "119-9901"], _laws))
     yield _mark(appropriations.capture_text(["118-9901", "119-9901"], _text))
     yield _mark(appropriations.capture_accounts([f"999-{k:04}" for k in (1, 2, 3)], _awards))
+    # Two later refreshes fail their checks. The records above stay in use and are marked as an earlier reading.
+    yield _mark(spending.capture_funding(["CONT_AWD_SIM_1_2025"], _unclear))
+    yield _mark(recipients.capture_families([(uei(1), 2025)], _unclear))
 
 
 def seed(dsn=None):

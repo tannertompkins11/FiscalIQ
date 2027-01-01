@@ -99,6 +99,7 @@ code{font:12px/1.45 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
 .problem button:not(.link){min-height:36px;padding:6px 14px}
 .caution{display:block;font-size:12px;font-weight:600;color:var(--caution)}
 .caution::before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;background:var(--hatch);border:1px solid var(--caution-rule)}
+.not-refreshed{font-size:12px;font-weight:600;color:var(--caution)}
 .empty,.pending{padding:18px 20px;max-width:none;color:var(--ink-2);background:var(--wash)}
 .empty p:last-child,.empty ol{margin-bottom:0}
 .pending{min-height:64px;display:flex;align-items:center;margin:0}

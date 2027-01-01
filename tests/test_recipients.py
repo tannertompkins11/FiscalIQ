@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 import json
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -59,8 +60,12 @@ class CaptureTests(TestCase):
             return change
         families(change=off("0.03"))
         for by in ("0.04", "-0.04", "1000"):
-            with self.assertRaises(SourceError):
-                families(change=off(by))
+            self.withheld(families(change=off(by)), "family_total_differs")
+
+    def withheld(self, capture, reason):
+        """Nothing is recorded for the family, and the refusal names it."""
+        self.assertEqual(capture["records"], [])
+        self.assertEqual([(w["type"], w["native_id"], w["reason"]) for w in capture["withheld"]], [("recipient_family", f"{LEAD}:2024", reason)])
 
     def test_a_lost_or_repeated_row_is_refused(self):
         def lose(url, page, body):
@@ -74,20 +79,22 @@ class CaptureTests(TestCase):
         def wrong_year(url, page, body):
             if url == recipients.TOTAL:
                 page["results"][0]["time_period"]["calendar_year"] = "2023"
-        for change in (lose, repeat, wrong_year):
+        self.withheld(families(change=lose), "family_total_differs")
+        for change in (repeat, wrong_year):
             with self.assertRaises(SourceError):
                 families(change=change)
 
     def test_rows_split_over_pages_and_levels(self):
         def change(url, page, body):
             if url == recipients.MEMBERS:
-                rows = page["results"]
+                rows = json.loads(synthetic._families(url, dict(body, limit=100, page=1)), parse_float=Decimal)["results"]
                 rows.append(dict(rows[1], recipient_id="sim-101-P", amount=-5))
                 page["results"] = rows[:2] if body["page"] == 1 else rows[2:]
                 page["page_metadata"] = dict(page=body["page"], hasNext=body["page"] == 1)
             elif url == recipients.TOTAL:
                 page["results"][0]["aggregated_amount"] -= 5
-        family, = by_type(families(change=change), "recipient_family")
+        with patch.object(recipients, "PER_PAGE", 2):
+            family, = by_type(families(change=change), "recipient_family")
         self.assertEqual(family["source_rows"], 4)
         self.assertEqual({m["member_uei"]: m["obligation"] for m in family["members"]}[UNIT], "39999995.00")
 

@@ -5,11 +5,13 @@ each action. A profile may supply separate, undated parent identifiers.
 
 A stated parent is evidence for a reviewer. It never approves a mapping. Addresses are discarded.
 """
+from collections import Counter
 from decimal import Decimal
 import re
 
 from usaspending import BASE
 
+from .paging import ordered
 from .spending import FISCAL_YEARS, UEI
 from .transport import Capture, money, require, text
 
@@ -60,7 +62,7 @@ def capture_profiles(ueis, transport):
                 found[level] = identifier
                 types.update(_categories(row.get("business_types")))
         if not found:
-            out.skip("recipient_not_listed")
+            out.withhold("recipient_profile", uei, "recipient_not_listed")
             continue
         names, parents, first = [], set(), None
         for level in sorted(found, key=LEVELS.index):
@@ -83,12 +85,38 @@ def capture_profiles(ueis, transport):
                     # relationship, using the identifier in the legacy required name field.
                     parents.add(parent["parent_uei"])
         if not names or any(PERSON.search(t) for t in types):
-            out.skip("organization_status_unresolved")  # Nothing about this recipient is kept.
+            out.withhold("recipient_profile", uei, "organization_status_unresolved")  # Nothing about this recipient is kept.
             continue
         out.add("recipient_profile", uei, first, dict(
             uei=uei, name=names[0], alternate_names=sorted(set(names[1:]) - {names[0]}),
             parents=[dict(parent_uei=k, parent_name=k) for k in sorted(parents)]))
     return out.result()
+
+
+def _members(out, filters):
+    """(rows, first page) of one listing, each row exactly once, or None if the source cannot show that.
+
+    The source sorts by amount, and many recipients tie at zero. A zero row lost in a tie leaves every total
+    intact. Most rows carry an identifier: if none of them repeats, no place was filled twice, so none is missing.
+    Rows without one could trade places with a named recipient of equal amount unseen, so their group must
+    have been read whole. A listing of several pages is read twice, because it states no count of its own."""
+    def read():
+        found, settled = ordered(out, MEMBERS, dict(filters=filters), lambda r: Decimal(money(r["amount"])), what="Recipients",
+                                 descending=True, limit=PER_PAGE, most=MAX_PAGES)
+        known = [row["recipient_id"] for row, _, _ in found if row["recipient_id"] is not None]
+        require(all(row["recipient_id"] or row["uei"] is None for row, _, _ in found), "Recipient lacks an identifier")
+        distinct = len(set(known)) == len(known)
+        require(distinct or not settled, "A recipient moved between pages")
+        return found if settled or distinct and len(known) == len(found) else None
+    found = read()
+    if found and len(found) > PER_PAGE:
+        def content(rows):
+            return Counter((row["recipient_id"], row["uei"], money(row["amount"])) for row, _, _ in rows)
+        again = read()
+        if again is None:
+            return None
+        require(content(again) == content(found), "Recipients changed while reading")
+    return None if found is None else ([row for row, _, _ in found], found[0][1] if found else len(out.pages) - 1)
 
 
 def capture_families(wanted, transport):
@@ -97,6 +125,7 @@ def capture_families(wanted, transport):
     The source matches the identifier against the recipient and against the parent recorded on each action.
     A recipient's own row is therefore its whole year. Another recipient's row covers only its actions under
     this parent. A second endpoint states the total for the same search, and the rows must add up to it.
+    A recipient-year that fails is withheld by name and the others go on.
     """
     wanted = sorted(set(wanted))
     require(0 < len(wanted) <= MAX_REQUESTS, f"Request between 1 and {MAX_REQUESTS} recipient-years")
@@ -105,35 +134,30 @@ def capture_families(wanted, transport):
         require(UEI.fullmatch(uei) and year in YEARS, "Outside pilot")
         filters = dict(recipient_search_text=[uei], award_type_codes=list("ABCD"),
                        time_period=[dict(start_date=f"{year}-01-01", end_date=f"{year}-12-31")])
-        members, seen, unidentified, rows, first = {}, set(), Decimal(0), 0, None
-        for number in range(1, MAX_PAGES + 1):
-            body, page = out.post(MEMBERS, dict(filters=filters, limit=PER_PAGE, page=number))
-            first, meta = page if first is None else first, body["page_metadata"]
-            require(meta["page"] == number and type(meta["hasNext"]) is bool and len(body["results"]) <= PER_PAGE
-                    and (body["results"] or not meta["hasNext"]), "Invalid page")
-            for row in body["results"]:
-                amount, rows = Decimal(money(row["amount"])), rows + 1
-                if row["uei"] is None:
-                    unidentified += amount  # Counted, so that the total still holds. The name is not kept.
-                    out.skip("member_without_identifier")
-                    continue
-                require(UEI.fullmatch(row["uei"]), "Invalid member")
-                require(row["recipient_id"] and row["recipient_id"] not in seen, "A recipient moved between pages")
-                seen.add(row["recipient_id"])
-                # Family listings establish amounts, not the member's organization status.
-                members[row["uei"]] = members.get(row["uei"], Decimal(0)) + amount
-            if not meta["hasNext"]:
-                break
-        else:
-            raise ValueError("Page budget exceeded")
+        key, listing = f"{uei}:{year}", _members(out, filters)
+        if listing is None:
+            out.withhold("recipient_family", key, "family_rows_not_separable")
+            continue
+        rows, first = listing
+        members, unidentified = {}, Decimal(0)
+        for row in rows:
+            amount = Decimal(money(row["amount"]))
+            if row["uei"] is None:
+                unidentified += amount  # Counted, so that the total still holds. The name is not kept.
+                out.skip("member_without_identifier")
+                continue
+            require(UEI.fullmatch(row["uei"]), "Invalid member")
+            # Family listings establish amounts, not the member's organization status.
+            members[row["uei"]] = members.get(row["uei"], Decimal(0)) + amount
         body, _ = out.post(TOTAL, dict(group="calendar_year", filters=filters))
         periods = body["results"]
         require(len(periods) == 1 and str(periods[0]["time_period"]["calendar_year"]) == str(year), "Unexpected period")
         stated, listed = Decimal(money(periods[0]["aggregated_amount"])), unidentified + sum(members.values())
-        require(abs(stated - listed) <= ROUNDING * max(rows, 1), "Recipients do not add up to the stated total")
-        key = f"{uei}:{year}"
+        if abs(stated - listed) > ROUNDING * max(len(rows), 1):
+            out.withhold("recipient_family", key, "family_total_differs")
+            continue
         out.add("recipient_family", key, first, dict(
-            family_id=key, searched_uei=uei, year=year, source_rows=rows, stated_total=money(stated),
+            family_id=key, searched_uei=uei, year=year, source_rows=len(rows), stated_total=money(stated),
             unidentified=money(unidentified),
             members=[dict(member_uei=k, name=k, obligation=money(amount)) for k, amount in sorted(members.items())]))
     return out.result()

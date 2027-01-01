@@ -3,6 +3,7 @@
 The code list and the account listing both come from USAspending; enactment comes from Congress.gov.
 Only a code that names exactly one law can support a link. Nothing is matched by title or topic.
 """
+from decimal import Decimal
 import re
 
 from usaspending import BASE
@@ -59,14 +60,19 @@ def capture_codes(codes, transport):
 
 
 def _accounts(out, code):
-    lines, first, total = {}, None, None
+    """One code's listing. It is sorted by the account's own identifier, which no two rows share, so there are no ties to settle."""
+    lines, first, total, last = {}, None, None, None
     for number in range(1, MAX_PAGES + 1):
         body, page = out.post(ACCOUNTS, dict(filter=dict(def_codes=[code]), spending_type="total",
                                             pagination=dict(limit=PER_PAGE, page=number, sort="id", order="asc")))
         meta, totals = body["page_metadata"], (money(body["totals"]["obligation"]), money(body["totals"]["total_budgetary_resources"]))
         first, total = page if first is None else first, total or (meta["total"], totals)
         require(meta["page"] == number and total == (meta["total"], totals), "Listing changed while paging")
+        require(type(meta["hasNext"]) is bool and (len(body["results"]) == PER_PAGE or not meta["hasNext"]), "A page before the last was not full")
         for row in body["results"]:
+            number_of = int(text(row["id"]))
+            require(last is None or number_of > last, "Accounts are out of order")
+            last = number_of
             account = text(row["code"])
             require(row["children"], "Account lacks Treasury accounts")
             for child in row["children"]:
@@ -82,6 +88,9 @@ def _accounts(out, code):
     else:
         raise ValueError("Page budget exceeded")
     require(len({line["federal_account"] for line in lines.values()}) == total[0], "Account listing is incomplete")
+    if any(sum(Decimal(line[k]) for line in lines.values()) != Decimal(stated) for k, stated in zip(("obligated", "resources"), total[1])):
+        out.withhold("fund_code_listing", code, "listing_total_differs")
+        return
     out.add("fund_code_listing", code, first, dict(fund_code=code, obligated=total[1][0], resources=total[1][1],
                                                    accounts=[lines[k] for k in sorted(lines)]))
 
@@ -113,10 +122,13 @@ def queue(conn):
     """Links behind approved awards that need a decision, largest first."""
     # Each side is built once. Joined directly, the planner can rebuild the links for every funding line.
     return conn.execute("""WITH l AS MATERIALIZED (SELECT * FROM law_account_link WHERE status IN ('awaiting_review', 'review_outdated', 'reviewer_not_authenticated')),
-          f AS MATERIALIZED (SELECT fund_code, federal_account, count(DISTINCT award_id) AS awards, sum(obligation) AS obligation,
+          stale AS MATERIALIZED (SELECT native_id, record_type FROM refresh_standing WHERE record_type IN ('award_funding', 'fund_code_listing')),
+          f AS MATERIALIZED (SELECT fund_code, federal_account, count(DISTINCT award_id) AS awards,
+            count(DISTINCT award_id) FILTER (WHERE award_id IN (SELECT native_id FROM stale WHERE record_type='award_funding')) AS awards_not_refreshed, sum(obligation) AS obligation,
             sum(abs(obligation)) AS size FROM funding_line WHERE fund_code IS NOT NULL GROUP BY 1, 2)
         SELECT l.fund_code, l.law_id, l.federal_account, l.account_title, l.law_title, l.text_url, l.status, l.source_event,
-          f.awards, f.obligation FROM l JOIN f USING (fund_code, federal_account) ORDER BY f.size DESC, 1, 3""").fetchall()
+          f.awards, f.obligation, f.awards_not_refreshed,
+          l.fund_code IN (SELECT native_id FROM stale WHERE record_type='fund_code_listing') AS listing_not_refreshed FROM l JOIN f USING (fund_code, federal_account) ORDER BY f.size DESC, 1, 3""").fetchall()
 
 
 def quarantine(conn):

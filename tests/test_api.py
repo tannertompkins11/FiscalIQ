@@ -67,7 +67,7 @@ class ApiTests(ApiCase):
         for year in (2023, 2024, 2025):
             for org in self.get("organizations", year=year):
                 seen.append(self.client.get("/api/graph", params=dict(type="organization", id=org["org_id"], year=year, depth=3, limit=300)).text)
-        for hidden in ("ARCWELL UNION FOUNDATION", "TESTUEI00009", "2077", "C99900009"):
+        for hidden in ("ARCWELL UNION FOUNDATION", "TESTUEI00009", '"2077"', "C99900009"):  # Quoted: a timestamp can contain the bare digits.
             self.assertNotIn(hidden, "".join(seen))
         for kind, key in (("recipient", "TESTUEI00009"), ("committee", "C99900009"), ("lda_client", "2077"), ("organization", "none")):
             self.get("graph", 404, type=kind, id=key)

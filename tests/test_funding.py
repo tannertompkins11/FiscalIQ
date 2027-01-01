@@ -27,6 +27,10 @@ def edited(change):
             if url == spending.FUNDING:
                 return json.dumps(synthetic.funding_page(rows["results"], body), default=str).encode()
             page = synthetic.funding_totals(url, rows["results"], body)
+        elif url == spending.COUNT:
+            found = json.loads(synthetic._awards(spending.SEARCH, dict(body, limit=100, page=1, sort="Transaction Amount", order="asc")), parse_float=Decimal)
+            change(spending.SEARCH, found)
+            page = synthetic.search_page(url, found["results"], body)
         else:
             page = json.loads(synthetic._awards(url, body), parse_float=Decimal)
         change(url, page)
@@ -70,10 +74,16 @@ class WindowTests(TestCase):
         def history(edit):
             return lambda url, page: edit(page["results"]) if url == spending.HISTORY else None
         extra = dict(id="CONT_TX_SIM_EXTRA", action_date="2024-02-20", modification_number="P9", type="D", federal_action_obligation=1)
+        # The source contradicts itself: no action is kept and the window is withheld by name.
         for change in (search(lambda r: r.clear() or r.append({"generated_internal_id": AWARD, "Action Date": "2024-02-15", "Mod": "P0",
                                                               "Recipient UEI": UEI, "Transaction Amount": 1, "Awarding Agency": "A"})),
-                       search(lambda r: r.append(dict(r[0]))), search(lambda r: r[0].update({"Action Date": "2024-05-01"})),
-                       history(lambda r: r.insert(0, extra)), history(lambda r: r.clear()), history(lambda r: r[-1].update(type="02")),
+                       search(lambda r: r.append(dict(r[0]))), history(lambda r: r.insert(-1, extra)), history(lambda r: r.clear())):
+            capture = self.window(change)
+            self.assertEqual((capture["records"], [(w["type"], w["native_id"], w["reason"]) for w in capture["withheld"]]),
+                             ([], [("award_window", f"{UEI}:{START}:{END}", "search_and_history_disagree")]))
+        # A broken answer stops the capture. An extra action on top of a later one is out of order.
+        for change in (search(lambda r: r[0].update({"Action Date": "2024-05-01"})), history(lambda r: r.append(dict(extra, action_date="2024-12-20"))),
+                       history(lambda r: r[-1].update(type="02")),
                        lambda url, page: page.get("recipient", {}).update(recipient_uei="TESTUEI00002"),
                        lambda url, page: page.get("recipient", {}).update(business_categories=[])):
             with self.assertRaises(ValueError):

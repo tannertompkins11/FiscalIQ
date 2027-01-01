@@ -60,6 +60,46 @@ def _validate(capture):
     return sorted(batch.values(), key=lambda b: TYPES[b["type"]][4])
 
 
+# What may be withheld, and how the capture's scope must name it. A file cannot cast doubt on a record it never asked for.
+ASKED = {"award_window": lambda s: [f"{s.get('recipient_uei')}:{s.get('start')}:{s.get('end')}"], "award_funding": lambda s: s.get("awards", ()),
+         "recipient_profile": lambda s: s.get("recipients", ()), "recipient_family": lambda s: s.get("families", ()),
+         "fund_code_listing": lambda s: s.get("fund_codes", ())}
+
+
+def _withheld(capture, batch):
+    """Records the source answered for without supporting them. Captures made before this was kept have none."""
+    found = {}
+    for item in capture.get("withheld") or ():
+        kind, native, page = item["type"], item["native_id"], item["page"]
+        require(kind in ASKED and TYPES[kind][0] == capture["source"] and native in ASKED[kind](capture["scope"]), "Withheld record was not asked for")
+        require((kind, native) not in found and not any((b["type"], b["native_id"]) == (kind, native) for b in batch), "Record both withheld and given")
+        require(type(page) is int and 0 <= page < len(capture["pages"]), "Missing page")
+        when = datetime.fromisoformat(capture["pages"][page]["retrieved_at"])
+        require(when.tzinfo is not None, "Retrieval time needs a zone")
+        found[kind, native] = dict(type=kind, native_id=native, reason=item["reason"], page=capture["pages"][page], when=when)
+    return list(found.values())
+
+
+def _keep_withheld(conn, run, items):
+    """Store the refused refresh beside the last valid record, which stays as it is."""
+    for item in items:
+        stored = conn.execute("SELECT 1 FROM provenance WHERE record_type=%s AND native_id=%s LIMIT 1", (item["type"], item["native_id"])).fetchone()
+        again = conn.execute("SELECT 1 FROM withheld_refresh WHERE (record_type, native_id, reason, observed_at)=(%s,%s,%s,%s)",
+                             (item["type"], item["native_id"], item["reason"], item["when"])).fetchone()
+        # A recipient that may be a person leaves only a count, unless a record of it is already in use.
+        if again or item["reason"] == "organization_status_unresolved" and not stored:
+            continue
+        page = item["page"]
+        conn.execute("""INSERT INTO withheld_refresh(run_id, record_type, native_id, reason, page_id, observed_at) VALUES (%s,%s,%s,%s,%s,%s)""",
+                     (run, item["type"], item["native_id"], item["reason"], _source_page(conn, run, page), item["when"]))
+
+
+def _source_page(conn, run, page):
+    request = page.get("request")
+    return conn.execute("""INSERT INTO source_page(run_id, public_url, request, retrieved_at, payload_sha256) VALUES (%s,%s,%s,%s,%s) RETURNING id""",
+                        (run, page["public_url"], None if request is None else Jsonb(request), page["retrieved_at"], page["payload_sha256"])).fetchone()["id"]
+
+
 def _line_sources(capture, item, record):
     """The source pages behind each funding line, or None in a capture made before they were kept.
 
@@ -116,12 +156,14 @@ def load(capture, dsn=None):
                            (capture["source"], Jsonb(capture["scope"]), digest)).fetchone()["id"]
     try:
         batch = _validate(capture)
+        withheld = _withheld(capture, batch)
         with db.connect(dsn) as conn:
             # Loads of one source are serialized, so two runs cannot both see "no current revision".
             conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("fiscaliq.ingest." + capture["source"],))
             counts = dict(COUNTS)
             for item in batch:
                 counts[_apply(conn, run, item)] += 1
+            _keep_withheld(conn, run, withheld)
             conn.execute("""UPDATE ingest_run SET status='succeeded', finished_at=clock_timestamp(),
                 inserted=%(inserted)s, revised=%(revised)s, unchanged=%(unchanged)s, stale=%(stale)s, conflict=%(conflict)s,
                 excluded=%(excluded)s WHERE id=%(run)s""",
@@ -194,9 +236,7 @@ def _write_sources(conn, run, evidence, lines):
     for number, line in enumerate(lines, 1):
         for part, page in line:
             if part.page not in pages:
-                pages[part.page] = conn.execute("""INSERT INTO source_page(run_id, public_url, request, retrieved_at, payload_sha256)
-                    VALUES (%s,%s,%s,%s,%s) RETURNING id""", (run, page["public_url"], Jsonb(page["request"]), page["retrieved_at"],
-                                                              page["payload_sha256"])).fetchone()["id"]
+                pages[part.page] = _source_page(conn, run, page)
             parts.append((evidence, number, pages[part.page], part.positions, part.obligation, part.reductions))
     with conn.cursor() as cur:
         cur.executemany("INSERT INTO funding_line_source VALUES (%s,%s,%s,%s,%s,%s)", parts)

@@ -71,8 +71,13 @@ class CaptureTests(TestCase):
                        listing(lambda p: p["results"][0].update(children=[])), listing(lambda p: p["results"].append(p["results"][0]))):
             with self.assertRaises(ValueError):
                 self.codes(change)
-        # Amounts are checked again when the file is loaded.
+        # Amounts that do not add up leave the listing out by name.
         capture = self.codes(listing(lambda p: p["results"][0]["children"][0].update(obligation=1)))
+        self.assertEqual((by_type(capture, "fund_code_listing"), [(w["type"], w["native_id"], w["reason"]) for w in capture["withheld"]]),
+                         ([], [("fund_code_listing", "XA", "listing_total_differs")]))
+        # They are checked again when the file is loaded.
+        capture = self.codes()
+        by_type(capture, "fund_code_listing")[0]["accounts"][0]["obligated"] = "1.00"
         with self.assertRaises(ValueError):
             ingest._validate(capture)
 
