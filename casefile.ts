@@ -2,7 +2,7 @@
 export type Dataset = "synthetic"|"production"
 export type Reversals = {source_rows:number|null,source_reductions:string|null,source_increases:string|null,reversals_known:boolean}
 export type SourcePage = {page:number|null,rows:number,positions:number[],obligation:string,reductions:string,public_url:string,request:unknown,retrieved_at?:string,payload_sha256?:string}
-export type Item = {ref:string,seal:string,org_id:string,kind:string,id:string,on_date:string,basis:"documented"|"assumed"|"doubtful",amount:string|null,measure:string|null,
+export type Item = {refresh?:{record_type:"award_window"|"award_funding",withheld_at:string,reason:string}|null,ref:string,seal:string,org_id:string,kind:string,id:string,on_date:string,basis:"documented"|"assumed"|"doubtful",amount:string|null,measure:string|null,
   title:string,detail:string,award_id:string|null,federal_account:string|null,bill_id:string|null,law_id:string|null,law_title:string|null,enacted_on:string|null,doubts:string[],
   law_status:string|null,fund_code:string|null,locator:string|null,text_url:string|null,reversals:Reversals|null,
   source:{source:string,native_id:string,public_url:string,request:unknown,retrieved_at:string,payload_sha256:string},pages:SourcePage[]}
@@ -51,7 +51,10 @@ export const doubt=(d:string)=>d==="introduced_after_the_quarter"?"The assumed b
 const reversed=(item:Item):[string,string][]=>item.kind!=="funding"?[]:item.reversals?.reversals_known
   ?[["Source rows added up",String(item.reversals.source_rows)],["Gross increases",money(item.reversals.source_increases!)],["Gross reductions",money(item.reversals.source_reductions!)]]
   :[["Source rows added up",UNKNOWN],["Gross increases",UNKNOWN],["Gross reductions",UNKNOWN]]
-export const fields=(item:Item):[string,string][]=>[["Kind",shown(item,"kind")],...facts.map(([k,label])=>[label,shown(item,k)] as [string,string]),...reversed(item)]
+export const refreshNote=(i:Item)=>i.refresh
+  ?`Earlier reading. The ${i.refresh.record_type==="award_window"?"contract search":"funding update"} on ${utc(i.refresh.withheld_at)} failed a completeness check.`
+  :""
+export const fields=(item:Item):[string,string][]=>[["Kind",shown(item,"kind")],...facts.map(([k,label])=>[label,shown(item,k)] as [string,string]),...reversed(item),...(item.refresh?[["Source update",refreshNote(item)] as [string,string]]:[])]
 
 /** Match saved evidence with its present state. The seal decides, so nothing depends on how a value is displayed. */
 export function check(saved:Saved[],reply:Reply):Checked[]{
@@ -129,7 +132,7 @@ const unavailable=(c:Checked)=>{const [org,kind,...id]=c.saved.ref.split("|");re
 const banner=(d:Dataset)=>d==="synthetic"?["FICTIONAL DATA","Every name, record and amount in this report is simulated."]
   :["PRIVATE WORKING PAPER","Drawn from approved public records. It has not been cleared for publication."]
 /** What a report is about, without when it was made: two reports with the same digest hold the same evidence and notes. */
-export const essence=(r:Report)=>JSON.stringify([r.dataset,r.case.title,r.case.question,r.items.map(c=>[c.saved.ref,c.state,c.item?.seal??null,c.saved.note])])
+export const essence=(r:Report)=>JSON.stringify([r.dataset,r.case.title,r.case.question,r.items.map(c=>[c.saved.ref,c.state,c.item?.seal??null,c.saved.note,...(c.item?.refresh?[c.item.refresh.record_type,c.item.refresh.withheld_at,c.item.refresh.reason]:[])])])
 
 const html=(s:string)=>s.replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`)
 const OFFICIAL=/^https:\/\/(lda\.gov|api\.open\.fec\.gov|api\.congress\.gov|api\.usaspending\.gov|www\.govinfo\.gov|www\.congress\.gov)\//
@@ -158,6 +161,7 @@ export function reportHTML(r:Report,digest:string){
 <div class="top">FiscalIQ evidence report<span>${html(r.made_at.slice(0,10))}</span></div><p class="banner"><b>${head}</b> ${text}</p><h1>${html(r.case.title)}</h1>${r.case.question?`<p class="note">${html(r.case.question)}</p>`:""}
 ${live.length?`<table class="scope"><tr><th>Organizations</th><td>${html([...new Set(live.map(c=>c.item!.org_id))].sort().join(", "))}</td></tr><tr><th>Evidence dated</th><td>${html(span(live.map(c=>c.item!.on_date)))}</td></tr><tr><th>Kinds of record</th><td>${html([...new Set(live.map(c=>kinds[c.item!.kind]))].join(", "))}</td></tr></table>`:""}
 <p>Made ${html(utc(r.made_at))}. All ${r.items.length} items were checked against the database at ${html(utc(r.checked_at))}: ${(["unchanged","changed","unavailable"] as State[]).map(s=>`${r.items.filter(c=>c.state===s).length} ${s}`).join(", ")}.</p>
+${live.some(c=>c.item?.refresh)?"<p><b>Earlier readings included.</b> Some source updates failed completeness checks. The amounts below include the last accepted values. See Source update on each affected item.</p>":""}
 <p><b>${CAUTION}</b> No finding of wrongdoing is made or implied. Notes are the investigator's own words, not findings of FiscalIQ.</p>
 ${sums(live.map(c=>c.item!)).length?`<h2>Amounts in this case</h2><p>Sums of the saved items only, not totals for an organization. Different measures can describe the same money and must never be added.</p><table class="money"><tr><th>Measure</th><th>Items</th><th>Sum</th></tr>${sums(live.map(c=>c.item!)).map(t=>`<tr><td>${html(t.measure)}</td><td>${t.items}</td><td>${html(money(t.amount))}</td></tr>`).join("")}</table>`:""}
 ${part("Stated in source records","Each item is stated by its source. Organizations were matched to records by a reviewer.",sure)}
@@ -171,15 +175,16 @@ ${gone.length?`<h2>No longer available</h2><p>These references were saved earlie
 const cell=(v:string|null|undefined,number=false)=>{const s=v??"";return `"${(!number&&/^[\s]*[=+\-@\t\r]/.test(s)?"'"+s:s).replace(/"/g,'""')}"`}
 export function reportCSV(r:Report){
   const head=["dataset","status","basis","kind","organization","date","record","detail","amount","measure","award","federal_account","fund_code","bill","law","law_link","doubts",
-    "source_rows","gross_increases","gross_reductions","note","saved_at","checked_at","source_url","source_sha256","retrieved_at","source_pages"]
+    "source_rows","gross_increases","gross_reductions","note","saved_at","checked_at","source_url","source_sha256","retrieved_at","source_pages","refused_update","refused_at","refusal_reason"]
   const lines=r.items.map(c=>{
     const i=c.item
-    if(!i){const u=unavailable(c);return [cell(r.dataset),cell(c.state),cell(""),cell(u.kind),cell(u.org),cell(""),cell(u.id),...Array(13).fill(cell("")),cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),...Array(4).fill(cell(""))]}
+    if(!i){const u=unavailable(c);return [cell(r.dataset),cell(c.state),cell(""),cell(u.kind),cell(u.org),cell(""),cell(u.id),...Array(13).fill(cell("")),cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),...Array(7).fill(cell(""))]}
     const v=i.reversals,known=v?.reversals_known,gross=(x:string|null|undefined)=>i.kind!=="funding"?cell(""):known?cell(x,true):cell(UNKNOWN)
     return [cell(r.dataset),cell(c.state),cell(i.basis),cell(kinds[i.kind]),cell(i.org_id),cell(i.on_date),cell(i.title),cell(i.detail),cell(i.amount,true),cell(i.measure),cell(i.award_id),cell(i.federal_account),cell(i.fund_code),
       cell(i.bill_id),cell(i.law_id),cell(i.law_status),cell(i.doubts.map(doubt).join("; ")),gross(v?.source_rows==null?null:String(v.source_rows)),gross(v?.source_increases),gross(v?.source_reductions),
       cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),cell(i.source.public_url),cell(i.source.payload_sha256),cell(i.source.retrieved_at),
-      cell(i.pages.map(p=>`page ${p.page} rows ${p.positions.join(" ")} sha256 ${p.payload_sha256}`).join("; "))]
+      cell(i.pages.map(p=>`page ${p.page} rows ${p.positions.join(" ")} sha256 ${p.payload_sha256}`).join("; ")),
+      cell(i.refresh?.record_type??null),cell(i.refresh?.withheld_at??null),cell(i.refresh?.reason??null)]
   })
   return "\ufeff"+[head.map(h=>cell(h)),...lines].map(l=>l.join(",")).join("\r\n")+"\r\n"
 }

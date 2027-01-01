@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react"
 import {accept,choose,create,drop,edit,importFile,SaveButton,useCases,verify} from "./cases"
-import {CAUTION,bases,utc,compare,doubt,essence,fields,kinds,money,reportCSV,reportHTML,reportJSON,states,sums,writeFile,type Case,type Checked,type Item,type Report} from "./casefile"
+import {CAUTION,bases,utc,refreshNote,compare,doubt,essence,fields,kinds,money,reportCSV,reportHTML,reportJSON,states,sums,writeFile,type Case,type Checked,type Item,type Report} from "./casefile"
 import {Pages} from "./chains"
 import {Link,useApi} from "./live"
 import {jump} from "./ui"
@@ -41,7 +41,7 @@ function Finder({orgs,org,onOrg}:{orgs:Orgs,org:string,onOrg:(id:string)=>void})
   </section>
 }
 
-const Basis=({i}:{i:Item})=><><b className={`match ${i.basis==="documented"?"stated":i.basis}`}>{bases[i.basis]}</b>{i.doubts.map(d=><div key={d}><span>{doubt(d)}</span></div>)}</>
+const Basis=({i}:{i:Item})=><><b className={`match ${i.basis==="documented"?"stated":i.basis}`}>{bases[i.basis]}</b>{i.refresh&&<div className="not-refreshed">{refreshNote(i)}</div>}{i.doubts.map(d=><div key={d}><span>{doubt(d)}</span></div>)}</>
 
 function Comparison({items}:{items:Item[]}){
   const c=compare(items),blank=(v:string)=>v==="None stated"||v==="Does not apply",empty=c.rows.filter(r=>r.values.every(blank))
@@ -125,7 +125,7 @@ function CaseView({c,dataset}:{c:Case,dataset:Report["dataset"]}){
         {result?<><p aria-live="polite" className="check-line">Checked {utc(result.checked_at)}. {(["unchanged","changed","unavailable"] as const).map(s=>`${count(s)} ${s}`).join(", ")}.</p>
           {count("changed")+count("unavailable")>0&&<p className="problem">Read what changed before you rely on these items.</p>}</>:<p>{problem?"The last check failed.":"Checking…"}</p>}
         <button className="plain" onClick={()=>void again()}>Check again</button></section>}
-      {result&&c.items.length>0&&<section><h3>Amounts saved</h3><dl className="facts stacked">{sums(all.flatMap(r=>r.item??[])).map(t=><div key={t.measure}><dt>{t.measure}, {t.items} saved</dt><dd>{money(t.amount)}</dd></div>)}</dl>
+      {result&&c.items.length>0&&<section><h3>Amounts saved</h3>{all.some(r=>r.item?.refresh)&&<p className="not-refreshed">Includes earlier readings. Check the source warnings before using these amounts.</p>}<dl className="facts stacked">{sums(all.flatMap(r=>r.item??[])).map(t=><div key={t.measure}><dt>{t.measure}, {t.items} saved</dt><dd>{money(t.amount)}</dd></div>)}</dl>
         <p className="hint">Different measures can describe the same money, so never add them.</p></section>}
       {c.items.length>0&&<section><h3 id="report" tabIndex={-1}>Evidence report</h3><p className="hint">Every item is checked again before a report is made. {CAUTION}</p>
         <button className="cta" onClick={()=>void report("html")}>Download report (HTML)</button>

@@ -26,6 +26,7 @@ COLUMNS = ("src_type", "src_id", "dst_type", "dst_id", "kind")
 def connection():
     with db.connect(read_only=True) as conn:
         conn.execute("SET LOCAL statement_timeout = '10s'")
+        conn.execute("SET LOCAL TIME ZONE 'UTC'")  # Report dates must not depend on the database host.
         yield conn
 
 
@@ -42,7 +43,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.12.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.13.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -380,12 +381,46 @@ ItemKind = Literal["action", "report", "contribution", "funding", "citation"]
 ItemBasis = Literal["documented", "assumed", "doubtful"]
 
 
+def _item_refreshes(conn, found):
+    """Attach the latest applicable refusal only to approved primary evidence.
+
+    A window refusal describes a search period, never every action on the award.
+    The underlying item can still be unchanged. Keep this outside its fact seal.
+    """
+    actions = [r["id"] for r in found if r["kind"] == "action"]
+    awards = [r["award_id"] for r in found if r["kind"] == "funding"]
+    if not actions and not awards:
+        return {}
+    warnings = {}
+    for r in conn.execute("""
+        WITH refused AS MATERIALIZED (
+          SELECT org_id, record_type, native_id, withheld_at, reason
+          FROM organization_refresh WHERE org_id=ANY(%s)
+            AND record_type IN ('award_window','award_funding')
+        ), relevant AS (
+          SELECT r.*, a.transaction_id AS item_key FROM refused r
+          JOIN contract_action a ON a.org_id=r.org_id AND a.transaction_id=ANY(%s)
+            AND a.recipient_uei=split_part(r.native_id, ':', 1)
+            AND CASE WHEN r.record_type='award_window' THEN a.action_date BETWEEN
+              split_part(r.native_id, ':', 2)::date AND split_part(r.native_id, ':', 3)::date ELSE false END
+          UNION ALL
+          SELECT r.*, r.native_id FROM refused r WHERE record_type='award_funding' AND native_id=ANY(%s)
+        )
+        SELECT DISTINCT ON (org_id,record_type,item_key) * FROM relevant
+        ORDER BY org_id,record_type,item_key,withheld_at DESC,native_id,reason
+    """, (sorted({r["org_id"] for r in found}), actions, awards)):
+        warnings[r["org_id"], r["record_type"], r["item_key"]] = {
+            k: r[k] for k in ("record_type", "withheld_at", "reason")}
+    return warnings
+
+
 def _items(conn, found):
     """Evidence items in one shape, each with a seal over its facts.
 
     The seal leaves out when and in which response a fact was read, so it changes only if the fact does.
     A saved case compares seals to learn that evidence changed."""
     funding = [r for r in found if r["kind"] == "funding"]
+    warnings = _item_refreshes(conn, found)
     pages = _line_pages(conn, funding)
     lines = {r["line_id"]: r for r in conn.execute("""SELECT f.id AS line_id, f.status, f.locator, f.text_url, f.fund_code, l.obligation, l.source_rows,
         l.source_reductions, l.reversals_known FROM law_funding_line f JOIN award_funding_line l ON l.id=f.id WHERE f.id=ANY(%s)""", ([r["line_id"] for r in funding],))}
@@ -404,7 +439,12 @@ def _items(conn, found):
                      law_status=line and line["status"], fund_code=line and line["fund_code"], locator=line and line["locator"], text_url=line and line["text_url"],
                      reversals=plain(_reversals(line)) if line else None)
         seal = sha256(json.dumps(facts, sort_keys=True, default=str).encode()).hexdigest()
-        result.append(dict(facts, ref="|".join((r["org_id"], r["kind"], r["id"])), seal=seal,
+        warning = None
+        if r["kind"] == "action":
+            warning = warnings.get((r["org_id"], "award_window", r["id"]))
+        elif r["kind"] == "funding":
+            warning = warnings.get((r["org_id"], "award_funding", r["award_id"]))
+        result.append(dict(facts, refresh=warning, ref="|".join((r["org_id"], r["kind"], r["id"])), seal=seal,
                            source={k: v for k, v in source.items() if k != "id"}, pages=pages.get(r["line_id"], [])))
     return result
 

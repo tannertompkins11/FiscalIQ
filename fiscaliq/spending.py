@@ -12,7 +12,7 @@ import re
 from usaspending import BASE, CATEGORIES, HISTORY, SEARCH
 
 from .journal import JournaledCapture
-from .paging import PER_PAGE, ordered, pages
+from .paging import PER_PAGE, covers, ordered, pages
 from .transport import Capture, money, require, text
 
 FUNDING = BASE + "awards/funding/"
@@ -69,6 +69,11 @@ def _award(out, award_id):
     return body, recipient["recipient_uei"], page, bool(CATEGORIES.intersection(recipient["business_categories"]))
 
 
+def _search_key(row):
+    return (row["generated_internal_id"], row["Action Date"], row["Recipient UEI"], row["Mod"],
+            row["Awarding Agency"], money(row["Transaction Amount"]))
+
+
 def _search(out, uei, start, end):
     """Every search row of a date range, each exactly once, or None if that cannot be shown.
 
@@ -76,17 +81,23 @@ def _search(out, uei, start, end):
     halved: each row has one date, so the halves share none. One day with such a group cannot be settled."""
     query = dict(filters=_filters(uei, start, end), fields=["Action Date", "Transaction Amount", "Recipient UEI", "Mod", "Awarding Agency"],
                  sort="Transaction Amount", order="asc")
-    found, settled = ordered(out, SEARCH, query, lambda r: Decimal(money(r["Transaction Amount"])), what="Search rows", limit=PER_PAGE)
+    found, settled = ordered(out, SEARCH, query, lambda r: Decimal(money(r["Transaction Amount"])), what="Search rows", limit=PER_PAGE, identity=_search_key)
+    rows = [row for row, _, _ in found]
+    require(all(start <= date.fromisoformat(r["Action Date"]) <= end for r in rows), "Unexpected search scope")
     if settled:
-        rows = [row for row, _, _ in found]
-        require(all(start <= date.fromisoformat(r["Action Date"]) <= end for r in rows), "Unexpected search scope")
         return rows
     if start == end:
         return None
     middle = start + (end - start) // 2
     first = _search(out, uei, start, middle)
     second = None if first is None else _search(out, uei, middle + timedelta(days=1), end)
-    return None if second is None else first + second
+    if second is None:
+        return None
+    combined = first + second
+    # Tie order can change, but neither amount frequencies nor observed awards can disappear.
+    require(Counter(money(r["Transaction Amount"]) for r in rows) == Counter(money(r["Transaction Amount"]) for r in combined)
+            and covers(found, combined, _search_key), "Search rows changed while reading")
+    return combined
 
 
 def _filters(uei, start, end):
@@ -96,7 +107,8 @@ def _filters(uei, start, end):
 def _history(out, award_id, start, end):
     """The award's own actions in the window, or None if the source cannot show all of them. Newest first."""
     found, settled = ordered(out, HISTORY, dict(award_id=award_id, sort="action_date", order="desc"), lambda r: date.fromisoformat(r["action_date"]),
-                             what="Award actions", descending=True, limit=PER_PAGE, stop=lambda day: day < start)
+                             what="Award actions", descending=True, limit=PER_PAGE, stop=lambda day: day < start,
+                             identity=lambda r: (r["id"], r["type"], r["modification_number"], money(r["federal_action_obligation"])))
     history = []
     for row, page, _ in found if settled else ():
         if start <= date.fromisoformat(row["action_date"]) <= end:
