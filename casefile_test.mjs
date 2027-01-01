@@ -101,3 +101,15 @@ test("times are stated in UTC whatever offset the database uses",()=>{
   assert.equal(m.utc("2026-12-30T14:30:26.48-07:00"),"2026-12-30 21:30 UTC")
   assert.equal(m.utc("2026-12-30T21:30:26Z"),"2026-12-30 21:30 UTC")
 })
+
+test("a refused refresh changes the report digest and warns even if facts have not changed",()=>{
+  const original=item(1),stale=item(1,{refresh:{record_type:"award_window",withheld_at:at,reason:"search_count_differs"}})
+  const make=i=>report(m.check([saved(original)],reply(i)))
+  const r=make(stale)
+  assert.equal(r.items[0].state,"unchanged")
+  assert.notEqual(m.essence(r),m.essence(make(original)))
+  assert.match(m.reportHTML(r,"d"),/Earlier reading/)
+  assert.match(m.reportCSV(r),/search_count_differs/)
+  assert.match(m.reportJSON(r,"d"),/search_count_differs/)
+  assert.doesNotMatch(m.reportHTML(make(original),"d"),/Earlier reading/)
+})

@@ -97,21 +97,23 @@ def _members(out, filters):
     """(rows, first page) of one listing, each row exactly once, or None if the source cannot show that.
 
     The source sorts by amount, and many recipients tie at zero. A zero row lost in a tie leaves every total
-    intact. Most rows carry an identifier: if none of them repeats, no place was filled twice, so none is missing.
-    Rows without one could trade places with a named recipient of equal amount unseen, so their group must
-    have been read whole. A listing of several pages is read twice, because it states no count of its own."""
+    intact. Without an independent count, distinct identifiers on repeat passes do not
+    establish completeness. Require each tie to fit on one page and compare full readings."""
+    def identity(row):
+        return row["recipient_id"], row["uei"], money(row["amount"])
+
     def read():
         found, settled = ordered(out, MEMBERS, dict(filters=filters), lambda r: Decimal(money(r["amount"])), what="Recipients",
-                                 descending=True, limit=PER_PAGE, most=MAX_PAGES)
+                                 descending=True, limit=PER_PAGE, most=MAX_PAGES, identity=identity)
         known = [row["recipient_id"] for row, _, _ in found if row["recipient_id"] is not None]
         require(all(row["recipient_id"] or row["uei"] is None for row, _, _ in found), "Recipient lacks an identifier")
         distinct = len(set(known)) == len(known)
         require(distinct or not settled, "A recipient moved between pages")
-        return found if settled or distinct and len(known) == len(found) else None
+        return found if settled else None
     found = read()
     if found and len(found) > PER_PAGE:
         def content(rows):
-            return Counter((row["recipient_id"], row["uei"], money(row["amount"])) for row, _, _ in rows)
+            return Counter(identity(row) for row, _, _ in rows)
         again = read()
         if again is None:
             return None

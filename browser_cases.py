@@ -102,6 +102,7 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
     finder.get_by_label("Kind of record").select_option("funding")
     finder.get_by_label("Largest amount").fill("-0.01")
     finder.get_by_text("3 approved records fit").wait_for()  # The reported reductions, one per year.
+    finder.get_by_text("Earlier reading.", exact=False).first.wait_for()
     assert finder.get_by_role("table", name="Evidence found").inner_text().count("-$") == 3
     finder.get_by_label("Largest amount").fill("-9999999999999.99")
     finder.get_by_text("No approved record fits.").wait_for()
