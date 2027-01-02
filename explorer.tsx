@@ -9,7 +9,7 @@ type Edge = {src_type:string,src_id:string,dst_type:string,dst_id:string,kind:st
   records:number,inferred_records:number,doubtful_records:number,amount:string|null,measure:string|null}
 type Graph = {nodes:Node[],edges:Edge[],truncated:boolean,doubtful_left_out:number}
 const supportLabels:Record<string,string> = {fund_code:"Code definition",fund_code_listing:"Account listing",enacted_law:"Enactment",law_text:"Law text",treasury_account:"Treasury account"}
-type Support = {record_type:string,source:string,native_id:string,retrieved_at:string,payload_sha256:string,public_url:string}
+type Support = {record_type:string,source:string,native_id:string,retrieved_at:string,payload_sha256:string,public_url:string,refused_at:string|null}
 type Proof = {organizations:string[],doubtful:boolean,record_type:string|null,support:Support[]|null,basis:string,on_date:string|null,amount:string|null,rationale:string,total_records:number,source:string|null,
   native_id:string|null,payload_sha256:string|null,retrieved_at:string|null,public_url:string,reviewer:string|null,decided_at:string|null,revision:number|null,locator:string|null,text_url:string|null}
 
@@ -97,7 +97,7 @@ export function Explorer({orgs,org,year,onOrg}:{orgs:{org_id:string,name:string}
         {proof.data&&<><h3>{proof.data[0]?.total_records??proof.data.length} {(proof.data[0]?.total_records??proof.data.length)===1?"record":"records"}</h3><ol className="entries">{proof.data.map((p,i)=><li key={i} className={p.doubtful?"disputed":""}>
           <div className="entry-head"><time>{p.on_date??p.decided_at?.slice(0,10)??"Undated"}</time><b>{p.amount===null?p.doubtful?"Doubtful":p.basis==="inferred"?"Assumed":p.basis==="reviewed"?"Approved":"No amount":usd(p.amount)}</b></div>
           <p>{p.rationale}</p>{p.locator&&p.text_url&&<p>{picked.kind==="appropriation"?"Account stated in":"Reviewed against the law text"}: {p.locator} <Link url={p.text_url}/></p>}
-          {p.support&&<details><summary>Review sources, {p.decided_at?.slice(0,10)}</summary>{p.support.map(s=><p key={s.record_type}><b>{supportLabels[s.record_type]}</b> {s.source} {s.native_id}, {s.retrieved_at.slice(0,10)}<br/><span className="hash" title={s.payload_sha256}>SHA-256 {s.payload_sha256.slice(0,10)}… </span><Link url={s.public_url}/></p>)}</details>}
+          {p.support&&<details><summary>Review sources, {p.decided_at?.slice(0,10)}</summary>{p.support.map(s=><p key={s.record_type}><b>{supportLabels[s.record_type]}</b> {s.source} {s.native_id}, {s.retrieved_at.slice(0,10)}<br/><span className="hash" title={s.payload_sha256}>SHA-256 {s.payload_sha256.slice(0,10)}… </span><Link url={s.public_url}/>{s.refused_at&&<><br/><span className="not-refreshed">Earlier reading. The one of {s.refused_at.slice(0,10)} was refused.</span></>}</p>)}</details>}
           <div className="entry-foot">{p.reviewer?<span>Approved by {p.reviewer}</span>:<span className="hash">{p.source} {p.native_id}<br/><span title={p.payload_sha256??""}>{p.revision!==null&&p.revision!==undefined&&`Version ${String(p.revision).slice(0,8)}, `}retrieved {p.retrieved_at?.slice(0,10)}, SHA-256 {p.payload_sha256?.slice(0,10)}…</span></span>}
             <span className="entry-acts"><Link url={p.public_url}/>{ref(picked,p)&&p.organizations.length>0&&<SaveButton item={`${p.organizations.includes(org)?org:p.organizations[0]}|${ref(picked,p)}`} name={p.native_id!}/>}</span></div></li>)}</ol>
           {proof.data[0]?.total_records>proof.data.length&&<p>Showing {proof.data.length} of {proof.data[0].total_records} records.</p>}</>}

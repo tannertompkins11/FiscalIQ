@@ -129,6 +129,11 @@ def refreshes(conn):
         ORDER BY r.standing, r.withheld_at, r.record_type, r.native_id""").fetchall()
 
 
+def unsupported(conn, kind):
+    """Records asked for and refused, with no earlier version in use. Asking again is a person's choice, not a default."""
+    return [r["native_id"] for r in conn.execute("SELECT native_id FROM refresh_standing WHERE record_type=%s AND standing='never_loaded' ORDER BY 1", (kind,))]
+
+
 def quarantine(conn):
     """Approvals made before logins were required. Each needs a new decision by an enrolled reviewer."""
     return conn.execute("SELECT * FROM open_quarantine ORDER BY org_id, scheme, identifier, valid_from").fetchall()

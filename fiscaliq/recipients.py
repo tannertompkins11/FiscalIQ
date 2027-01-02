@@ -11,6 +11,7 @@ import re
 
 from usaspending import BASE
 
+from . import entities
 from .paging import ordered
 from .spending import FISCAL_YEARS, UEI
 from .transport import Capture, money, require, text
@@ -165,18 +166,21 @@ def capture_families(wanted, transport):
     return out.result()
 
 
-def unnamed(conn, limit=40):
-    """Loaded recipients without a profile. Approved ones come first."""
+def unnamed(conn, limit=40, retry=False):
+    """Loaded recipients without a profile. Approved ones come first. Those the source could not support are left out unless `retry`."""
     return [r["identifier"] for r in conn.execute("""SELECT e.identifier FROM source_entity e WHERE e.scheme='uei'
         AND NOT EXISTS (SELECT 1 FROM recipient_profile p WHERE p.uei=e.identifier)
-        ORDER BY EXISTS (SELECT 1 FROM approved_mapping a WHERE a.scheme='uei' AND a.identifier=e.identifier) DESC, 1 LIMIT %s""", (limit,))]
+        AND (%s OR NOT EXISTS (SELECT 1 FROM refresh_standing r WHERE r.record_type='recipient_profile' AND r.native_id=e.identifier AND r.standing='never_loaded'))
+        ORDER BY EXISTS (SELECT 1 FROM approved_mapping a WHERE a.scheme='uei' AND a.identifier=e.identifier) DESC, 1 LIMIT %s""", (retry, limit))]
 
 
-def searchable(conn, ueis, years):
+def searchable(conn, ueis, years, retry=False):
     """The recipient-years to search, and the UEIs that may not be searched.
 
     An approved recipient, or a parent the source states for one, is known to be an organization. Without
-    named UEIs, the list holds approved recipients whose year is not loaded yet, up to the request limit."""
+    named UEIs, the list holds approved recipients whose year is not loaded yet, up to the request limit. A
+    year the source could not support before is left out of that list unless `retry`: the same request would
+    be refused again, and enough of them would leave no room for the others."""
     approved = {(r["identifier"], r["year"]) for r in conn.execute("""SELECT DISTINCT a.identifier, y AS year FROM approved_mapping a
         CROSS JOIN generate_series(2023, 2025) AS y WHERE a.scheme='uei' AND a.period && daterange(make_date(y, 1, 1), make_date(y + 1, 1, 1))""")}
     if ueis:
@@ -185,4 +189,6 @@ def searchable(conn, ueis, years):
         known = parents | {uei for uei, _ in approved}
         return [(uei, year) for uei in ueis if uei in known for year in years], [uei for uei in ueis if uei not in known]
     loaded = {(r["searched_uei"], r["year"]) for r in conn.execute("SELECT searched_uei, year FROM recipient_family")}
+    if not retry:
+        loaded |= {(uei, int(year)) for uei, year in (r.split(":") for r in entities.unsupported(conn, "recipient_family"))}
     return sorted(k for k in approved - loaded if k[1] in years)[:MAX_REQUESTS], []

@@ -43,7 +43,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="FiscalIQ", version="0.13.0", lifespan=lifespan,
+app = FastAPI(title="FiscalIQ", version="0.14.0", lifespan=lifespan,
               description="Read-only federal financial records. Unapproved mappings are excluded.")
 
 
@@ -164,9 +164,11 @@ def laws(conn: Conn, org_id: str, fiscal_year: Year):
     """Public laws named by the fund codes on an organization's awards, and what could not be linked.
 
     Only reviewed links to verified enacted laws appear. `status` splits every funding line for the year,
-    so its rows add up to the account funding total and unlinked money stays visible."""
+    so its rows add up to the account funding total and unlinked money stays visible. `listing_refused_at` is set
+    when the newest list of accounts under the code was refused, so the link rests on an earlier one."""
     linked = rows(conn, """SELECT law_id, law_title, enacted_on, designation, fund_code, federal_account, account_title,
-          awards, obligation, text_url, locator FROM organization_law_funding
+          awards, obligation, text_url, locator, (SELECT r.withheld_at FROM refused_fund_code r WHERE r.fund_code=o.fund_code) AS listing_refused_at
+        FROM organization_law_funding o
         WHERE org_id=%s AND fiscal_year=%s ORDER BY obligation DESC, law_id, federal_account""", (org_id, fiscal_year))
     status = rows(conn, """SELECT status, count(DISTINCT award_id) AS awards, sum(obligation) AS obligation
         FROM law_funding_line WHERE org_id=%s AND fiscal_year=%s GROUP BY status ORDER BY status""", (org_id, fiscal_year))
@@ -282,7 +284,8 @@ def chain(conn: Conn, org_id: str, law_id: str, limit: Annotated[int, Query(ge=1
         JOIN provenance p ON p.id=c.evidence WHERE c.org_id=%(org)s AND c.law_id=%(law)s AND s.standing=ANY(%(standings)s)
         ORDER BY c.quarter_end, c.filing_id LIMIT %(limit)s""", params)
     funding = rows(conn, """SELECT f.period_end, f.fiscal_year, f.fiscal_period, f.federal_account, f.account_title, f.fund_code, f.locator, v.evidence_url AS text_url,
-          count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation FROM law_funding_line f
+          count(DISTINCT f.award_id) AS awards, sum(f.obligation) AS obligation,
+          (SELECT r.withheld_at FROM refused_fund_code r WHERE r.fund_code=f.fund_code) AS listing_refused_at FROM law_funding_line f
         JOIN law_link_review v ON v.id=f.law_review_id
         WHERE f.org_id=%(org)s AND f.law_id=%(law)s AND f.status='linked' GROUP BY 1, 2, 3, 4, 5, 6, 7, 8 ORDER BY 1, 4, 6""", params)
     held = conn.execute("""SELECT quarter_start, count(*) AS lines FROM law_line_standing
@@ -414,13 +417,44 @@ def _item_refreshes(conn, found):
     return warnings
 
 
+def _supports(conn, found):
+    """The records each item rests on besides its own, by reference, with any refused refresh of each.
+
+    `evidence` can be missing: a fund code whose account list was never accepted supports nothing, and says so."""
+    lines = {(r["line_id"], r["org_id"]): r for r in found if r["kind"] == "funding"}
+    cited = {r["id"] for r in found if r["kind"] == "citation"}
+    given = {r["id"] for r in found if r["kind"] == "contribution"}
+    rested = []
+    if lines:
+        rested += [((r["org_id"], "funding", lines[r["line_id"], r["org_id"]]["id"]), r) for r in conn.execute(
+            "SELECT * FROM funding_support WHERE line_id=ANY(%s)", ([k[0] for k in lines],)) if (r["line_id"], r["org_id"]) in lines]
+    if cited:
+        by = conn.execute("SELECT * FROM citation_support WHERE filing_uuid=ANY(%s)", ([k.rsplit(":", 1)[0] for k in cited],)).fetchall()
+        rested += [((i["org_id"], "citation", i["id"]), r) for i in found if i["kind"] == "citation" for r in by if f"{r['filing_uuid']}:{r['bill_id']}" == i["id"]]
+    if given:
+        by = conn.execute("SELECT * FROM contribution_support WHERE transaction_id=ANY(%s)", (list(given),)).fetchall()
+        rested += [((i["org_id"], "contribution", i["id"]), r) for i in found if i["kind"] == "contribution" for r in by if r["transaction_id"] == i["id"]]
+    sources = {r["id"]: r for r in conn.execute("SELECT id, source, public_url, request, retrieved_at, payload_sha256 FROM provenance WHERE id=ANY(%s)",
+                                                ([r["evidence"] for _, r in rested],))}
+    refused = {(r["record_type"], r["native_id"]): r for r in conn.execute(
+        "SELECT record_type, native_id, withheld_at, reason, standing FROM refresh_standing WHERE native_id=ANY(%s)", ([r["native_id"] for _, r in rested],))}
+    result = {}
+    for key, r in sorted(rested, key=lambda k: (k[0], k[1]["role"], k[1]["native_id"])):
+        source, no = sources.get(r["evidence"]), refused.get((r["record_type"], r["native_id"]))
+        result.setdefault(key, []).append(dict(
+            role=r["role"], record_type=r["record_type"], native_id=r["native_id"], source=source and {k: v for k, v in source.items() if k != "id"},
+            refresh=no and {k: no[k] for k in ("withheld_at", "reason", "standing")}))
+    return result
+
+
 def _items(conn, found):
     """Evidence items in one shape, each with a seal over its facts.
 
     The seal leaves out when and in which response a fact was read, so it changes only if the fact does.
-    A saved case compares seals to learn that evidence changed."""
+    A saved case compares seals to learn that evidence changed. `refresh` is a refused update of the item's own
+    record, so its amount may be out of date. `supports` holds the other records it rests on, each with its own."""
     funding = [r for r in found if r["kind"] == "funding"]
-    warnings = _item_refreshes(conn, found)
+    warnings, supports = _item_refreshes(conn, found), _supports(conn, found)
     pages = _line_pages(conn, funding)
     lines = {r["line_id"]: r for r in conn.execute("""SELECT f.id AS line_id, f.status, f.locator, f.text_url, f.fund_code, l.obligation, l.source_rows,
         l.source_reductions, l.reversals_known FROM law_funding_line f JOIN award_funding_line l ON l.id=f.id WHERE f.id=ANY(%s)""", ([r["line_id"] for r in funding],))}
@@ -445,6 +479,7 @@ def _items(conn, found):
         elif r["kind"] == "funding":
             warning = warnings.get((r["org_id"], "award_funding", r["award_id"]))
         result.append(dict(facts, refresh=warning, ref="|".join((r["org_id"], r["kind"], r["id"])), seal=seal,
+                           supports=supports.get((r["org_id"], r["kind"], r["id"]), []),
                            source={k: v for k, v in source.items() if k != "id"}, pages=pages.get(r["line_id"], [])))
     return result
 
@@ -625,7 +660,8 @@ def evidence(conn: Conn, src_type: NodeType, src_id: str, dst_type: NodeType, ds
           CASE WHEN coalesce(v.id, w.id) IS NOT NULL THEN (
             SELECT jsonb_agg(jsonb_build_object('record_type', s.record_type, 'native_id', s.native_id,
                 'source', s.source, 'revision', s.revision, 'retrieved_at', s.retrieved_at,
-                'payload_sha256', s.payload_sha256, 'public_url', s.public_url) ORDER BY s.record_type)
+                'payload_sha256', s.payload_sha256, 'public_url', s.public_url, 'refused_at',
+                CASE WHEN s.record_type='fund_code_listing' THEN (SELECT f.withheld_at FROM refused_fund_code f WHERE f.fund_code=s.native_id) END) ORDER BY s.record_type)
             FROM provenance s WHERE s.id IN (v.code_evidence, v.law_evidence, v.listing_evidence,
               w.text_evidence, w.account_evidence, w.law_evidence)
           ) END AS support

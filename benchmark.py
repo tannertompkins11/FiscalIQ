@@ -124,6 +124,10 @@ def main():
             timed("  law queue", ask(laws.queue))
             timed("  appropriation queue", ask(appropriations.queue))
             timed("  read both queues, record 40 decisions", lambda: review(20))
+        # The newest account list is refused, so every law link of the bulk data rests on an earlier one.
+        ingest.load(dict(status="unreviewed", source="USAspending", scope=dict(fund_codes=["XA"]), excluded={}, records=[],
+                         pages=[dict(public_url="https://example.invalid/bulk", retrieved_at=(start + timedelta(days=9)).isoformat(), payload_sha256="0" * 64)],
+                         withheld=[dict(type="fund_code_listing", native_id="XA", reason="listing_total_differs", page=0)]), dsn)
         for depth in (1, 2, 3):
             timed(f"graph, organization, depth {depth}", ask(api.graph, type="organization", id="bulk-1", year=2024, depth=depth, limit=120))
         timed("graph, law, depth 1", ask(api.graph, type="law", id="118-9901", year=2024, depth=1, limit=120))
@@ -144,10 +148,13 @@ def main():
         print(f"    {found['total']} items")
         timed("  same, filtered by words", ask(api.items, org_id="bulk-1", text="Bulk Account 21", limit=50))
         timed("recheck 50 saved items", ask(api.items_again, ref=[i["ref"] for i in found["items"]]))
+        found = timed("  50 funding lines with their supports", ask(api.items, org_id="bulk-1", kind=["funding"], until=date(2024, 7, 31), limit=50))
+        print("   ", sum(any(s["refresh"] for s in i["supports"]) for i in found["items"]), "of them on an earlier account list")
         with db.connect(dsn) as conn:
             print("independent check differences:", len(timed("  reconcile laws", lambda: reconcile.law_differences(conn))),
                   len(timed("  reconcile appropriations", lambda: reconcile.appropriation_differences(conn))),
                   len(timed("  reconcile quarters", lambda: reconcile.quarter_differences(conn))),
+                  len(timed("  reconcile supports", lambda: reconcile.support_differences(conn))),
                   len(timed("  reconcile controls", lambda: reconcile.control_differences(conn))),
                   len(timed("  reconcile families", lambda: reconcile.family_differences(conn))),
                   len(timed("  reconcile recipient years", lambda: reconcile.recipient_year_differences(conn))))

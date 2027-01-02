@@ -178,8 +178,9 @@ def funding(conn):
     return totals
 
 
-def _law_rows(conn):
-    """Funding lines tied to one law, rebuilt from source tables."""
+def _link_rows(conn):
+    """(organization, period end, law, line, status) for lines whose status rests on the account list of their fund code,
+    rebuilt from source tables. Lines held for another reason are left out."""
     contested, synthetic = _contested(conn), db.dataset_kind(conn) == "synthetic"
     codes = {r["fund_code"]: r["evidence"] for r in conn.execute("SELECT * FROM fund_code")}
     enacted = {r["law_id"]: r for r in conn.execute("SELECT * FROM enacted_law")}
@@ -201,16 +202,45 @@ def _law_rows(conn):
     for org, end, r in _funding_rows(conn):
         code, account = r["fund_code"], r["federal_account"]
         laws = named.get(code, [])
-        if len(laws) != 1 or laws[0] not in enacted or (code, account) not in opens:
+        award = r["award_id"], code
+        if len(laws) != 1 or stated.get(award) != itemized[award]:
             continue
-        law, review, award = enacted[laws[0]], reviews.get((code, laws[0], account)), (r["award_id"], code)
+        if (code, account) not in opens:
+            yield org, end, None, r, "account_not_listed"
+            continue
+        if laws[0] not in enacted:
+            continue
+        law, review = enacted[laws[0]], reviews.get((code, laws[0], account))
         if (review and review["decision"] == "approved" and (synthetic or review["login"]) and review["code_evidence"] == codes[code]
                 and review["law_evidence"] == law["evidence"] and not contested & {codes[code], law["evidence"], listings[code]}
                 and review["listing_evidence"] == listings[code]
-                and review["source_event"] == max(accepted[k] for k in (codes[code], law["evidence"], listings[code]))
-                and stated.get(award) == itemized[award] and end >= law["enacted_on"]
-                and r["fiscal_year"] >= min(opens[code, account])):
-            yield org, end, laws[0], r
+                and review["source_event"] == max(accepted[k] for k in (codes[code], law["evidence"], listings[code]))):
+            opened = end >= law["enacted_on"] and r["fiscal_year"] >= min(opens[code, account])
+            yield org, end, laws[0], r, "linked" if opened else "outside_period"
+
+
+def _law_rows(conn):
+    """Funding lines tied to one law."""
+    return ((org, end, law, r) for org, end, law, r, status in _link_rows(conn) if status == "linked")
+
+
+def listing_support(conn):
+    """{(organization, line): (fund code, whether its newest account list was refused)} for lines whose law link rests on that list."""
+    refused = refreshes(conn)
+    return {(org, r["id"]): (r["fund_code"], ("fund_code_listing", r["fund_code"]) in refused) for org, _, _, r, _ in _link_rows(conn)}
+
+
+def support_differences(conn):
+    """Lines where the view and this calculation disagree on the account list behind them, or on whether it is an earlier one.
+    Also records the views name as support that are not the version in use."""
+    sql = {(r["org_id"], r["line_id"]): (r["native_id"], r["refused"]) for r in conn.execute("""SELECT s.*, f.fund_code IS NOT NULL AS refused
+        FROM funding_support s LEFT JOIN refused_fund_code f ON f.fund_code=s.native_id WHERE s.role='fund_code_accounts'""")}
+    wrong = _unequal(sql, listing_support(conn))
+    for view in ("funding_support", "citation_support", "contribution_support"):
+        wrong += [(view, r["record_type"], r["native_id"], r["evidence"]) for r in conn.execute(f"""SELECT DISTINCT s.record_type, s.native_id, s.evidence
+            FROM {view} s LEFT JOIN provenance p ON p.id=s.evidence AND (p.record_type, p.native_id)=(s.record_type, s.native_id)
+            WHERE p.id IS NULL AND s.evidence IS NOT NULL""")]
+    return wrong
 
 
 def law_funding(conn):
@@ -622,7 +652,7 @@ def export(conn, directory):
         raise ValueError("Export outside the repository")
     if len(differences(conn)) or funding_differences(conn) or law_differences(conn) or appropriation_differences(conn) \
             or approval_differences(conn) or citation_differences(conn) or quarter_differences(conn) or related_differences(conn) \
-            or standing_differences(conn) or source_page_differences(conn) or control_differences(conn) or refresh_differences(conn):
+            or standing_differences(conn) or source_page_differences(conn) or control_differences(conn) or refresh_differences(conn) or support_differences(conn):
         raise ValueError("SQL and pandas totals disagree; nothing exported")
     kind = db.dataset_kind(conn)
     data = _frame(conn, "SELECT * FROM organization_year ORDER BY org_id, year")

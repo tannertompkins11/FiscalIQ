@@ -50,3 +50,5 @@
   .saved-table td.pick{grid-column:1;grid-row:1;width:auto;padding-left:0;box-shadow:none}
 }
 @media (max-width:380px){.finder,.finder.compact{grid-template-columns:minmax(0,1fr)}.finder.compact label:last-child{grid-column:auto}}
+.supports h5{margin:10px 0 2px;font-size:12px}
+.supports ul{margin:0;padding-left:18px;font-size:12px;overflow-wrap:anywhere}

@@ -2,7 +2,10 @@
 export type Dataset = "synthetic"|"production"
 export type Reversals = {source_rows:number|null,source_reductions:string|null,source_increases:string|null,reversals_known:boolean}
 export type SourcePage = {page:number|null,rows:number,positions:number[],obligation:string,reductions:string,public_url:string,request:unknown,retrieved_at?:string,payload_sha256?:string}
-export type Item = {refresh?:{record_type:"award_window"|"award_funding",withheld_at:string,reason:string}|null,ref:string,seal:string,org_id:string,kind:string,id:string,on_date:string,basis:"documented"|"assumed"|"doubtful",amount:string|null,measure:string|null,
+/** A record an item rests on besides its own. `source` is null if no version of it was ever accepted. */
+export type Support = {role:string,record_type:string,native_id:string,source:{source:string,public_url:string,request:unknown,retrieved_at:string,payload_sha256:string}|null,
+  refresh:{withheld_at:string,reason:string,standing:string}|null}
+export type Item = {supports?:Support[],refresh?:{record_type:"award_window"|"award_funding",withheld_at:string,reason:string}|null,ref:string,seal:string,org_id:string,kind:string,id:string,on_date:string,basis:"documented"|"assumed"|"doubtful",amount:string|null,measure:string|null,
   title:string,detail:string,award_id:string|null,federal_account:string|null,bill_id:string|null,law_id:string|null,law_title:string|null,enacted_on:string|null,doubts:string[],
   law_status:string|null,fund_code:string|null,locator:string|null,text_url:string|null,reversals:Reversals|null,
   source:{source:string,native_id:string,public_url:string,request:unknown,retrieved_at:string,payload_sha256:string},pages:SourcePage[]}
@@ -54,7 +57,16 @@ const reversed=(item:Item):[string,string][]=>item.kind!=="funding"?[]:item.reve
 export const refreshNote=(i:Item)=>i.refresh
   ?`Earlier reading. The ${i.refresh.record_type==="award_window"?"contract search":"funding update"} on ${utc(i.refresh.withheld_at)} failed a completeness check.`
   :""
-export const fields=(item:Item):[string,string][]=>[["Kind",shown(item,"kind")],...facts.map(([k,label])=>[label,shown(item,k)] as [string,string]),...reversed(item),...(item.refresh?[["Source update",refreshNote(item)] as [string,string]]:[])]
+/** What each supporting record contributes. */
+export const roles:Record<string,string> = {award_control:"Separate account totals of the award",fund_code:"Meaning of the fund code",fund_code_accounts:"Accounts reported under the fund code",
+  enactment:"Enactment of the law",assumed_bill:"The bill in the assumed Congress",other_bill:"A bill with the same number in another Congress",report_total:"Report whose total the contributions match",recipient_name:"Name of the recipient committee"}
+export const refusedSupports=(i:Item)=>(i.supports??[]).filter(s=>s.refresh)
+/** A refused supporting record puts the relationship in doubt. The amount comes from the item's own record, which `refresh` covers. */
+export const supportNote=(s:Support)=>s.refresh
+  ?`${roles[s.role]??s.role} (${s.native_id}): ${s.source?`earlier reading of ${s.source.retrieved_at.slice(0,10)}`:"no reading was ever accepted"}. The update on ${utc(s.refresh.withheld_at)} failed a completeness check. ${s.record_type==="fund_code_listing"?"The law link may be out of date. The amount comes from the award's own record.":"The item's own record was accepted."}`
+  :""
+export const fields=(item:Item):[string,string][]=>[["Kind",shown(item,"kind")],...facts.map(([k,label])=>[label,shown(item,k)] as [string,string]),...reversed(item),...(item.refresh?[["Source update",refreshNote(item)] as [string,string]]:[]),
+  ...(refusedSupports(item).length?[["Supporting record",refusedSupports(item).map(supportNote).join(" ")] as [string,string]]:[])]
 
 /** Match saved evidence with its present state. The seal decides, so nothing depends on how a value is displayed. */
 export function check(saved:Saved[],reply:Reply):Checked[]{
@@ -90,6 +102,7 @@ export function compare(items:Item[]){
   else if(items.length===2&&paid.length===2)difference=fromCents(cents(paid[1].amount!)-cents(paid[0].amount!))
   if(items.some(i=>i.basis==="doubtful"))limits.push("At least one item is a doubtful bill match. It is not a confirmed relationship.")
   if(items.some(i=>i.basis==="assumed"))limits.push("At least one item assumes the Congress of the bill. The report does not state it.")
+  if(items.some(i=>refusedSupports(i).length))limits.push("At least one item rests on a supporting record from an earlier reading. What links it to a law may have changed.")
   if(items.some(i=>i.kind==="funding"&&!i.reversals?.reversals_known))limits.push("Reversals inside at least one funding line were not recorded. They are unknown, not zero.")
   return {rows,common,difference,measure:difference===null?null:paid[0].measure,limits}
 }
@@ -132,7 +145,8 @@ const unavailable=(c:Checked)=>{const [org,kind,...id]=c.saved.ref.split("|");re
 const banner=(d:Dataset)=>d==="synthetic"?["FICTIONAL DATA","Every name, record and amount in this report is simulated."]
   :["PRIVATE WORKING PAPER","Drawn from approved public records. It has not been cleared for publication."]
 /** What a report is about, without when it was made: two reports with the same digest hold the same evidence and notes. */
-export const essence=(r:Report)=>JSON.stringify([r.dataset,r.case.title,r.case.question,r.items.map(c=>[c.saved.ref,c.state,c.item?.seal??null,c.saved.note,...(c.item?.refresh?[c.item.refresh.record_type,c.item.refresh.withheld_at,c.item.refresh.reason]:[])])])
+export const essence=(r:Report)=>JSON.stringify([r.dataset,r.case.title,r.case.question,r.items.map(c=>[c.saved.ref,c.state,c.item?.seal??null,c.saved.note,...(c.item?.refresh?[c.item.refresh.record_type,c.item.refresh.withheld_at,c.item.refresh.reason]:[]),
+  ...(c.item?refusedSupports(c.item).map(s=>[s.record_type,s.native_id,s.refresh!.withheld_at,s.refresh!.reason]):[])])])
 
 const html=(s:string)=>s.replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`)
 const OFFICIAL=/^https:\/\/(lda\.gov|api\.open\.fec\.gov|api\.congress\.gov|api\.usaspending\.gov|www\.govinfo\.gov|www\.congress\.gov)\//
@@ -145,6 +159,7 @@ function evidence(c:Checked,n:number){
 ${c.state==="changed"?`<h4>What changed since it was saved on ${html(c.saved.added_at.slice(0,10))}</h4>${c.changes.length?`<table><tr><th>Field</th><th>Saved</th><th>Now</th></tr>${c.changes.map(x=>`<tr><td>${html(x.label)}</td><td>${html(x.before)}</td><td>${html(x.now)}</td></tr>`).join("")}</table>`:"<p>The saved values are not available, or only a linked record changed.</p>"}`:""}
 ${c.saved.note?`<h4>Note by the investigator</h4><p class="note">${html(c.saved.note)}</p>`:""}
 <h4>Source</h4><p>${html(p.source)} ${html(p.native_id)}. Retrieved ${html(utc(p.retrieved_at))}.<br>${address(p.public_url)}${p.request?`<br>Request <code>${html(JSON.stringify(p.request))}</code>`:""}<br>SHA-256 <code>${html(p.payload_sha256)}</code></p>
+${i.supports?.length?`<h4>Other records this item rests on</h4><table class="supports"><thead><tr><th>What it supports</th><th>Record</th><th>Response</th></tr></thead><tbody>${i.supports.map(s=>`<tr><td>${html(roles[s.role]??s.role)}</td><td>${html(s.native_id)}${s.refresh?`<br><b>${s.source?"Earlier reading":"Never accepted"}</b>`:""}</td><td>${s.source?`${html(s.source.source)}, retrieved ${html(utc(s.source.retrieved_at))}<br>${address(s.source.public_url)}${s.source.request?`<br><code>${html(JSON.stringify(s.source.request))}</code>`:""}<br>SHA-256 <code>${html(s.source.payload_sha256)}</code>`:"None"}</td></tr>`).join("")}</tbody></table>`:""}
 ${i.kind!=="funding"?"":i.pages.length?`<h4>Source pages this amount was added up from</h4><table class="pages"><thead><tr><th>Page</th><th>Rows</th><th>Net</th><th>Reductions</th><th>Response</th></tr></thead><tbody>${i.pages.map(g=>`<tr><td>${html(String(g.page??"?"))}</td><td>${html(g.positions.join(", "))}</td><td>${html(money(g.obligation))}</td><td>${html(money(g.reductions))}</td><td>${address(g.public_url)}<br><code>${html(JSON.stringify(g.request))}</code><br>Retrieved ${g.retrieved_at?html(utc(g.retrieved_at)):"time not recorded"}<br>SHA-256 <code>${html(g.payload_sha256??"")}</code></td></tr>`).join("")}</tbody></table>`:"<p>The source pages of this line were not kept when it was captured.</p>"}</section>`
 }
 const span=(days:string[])=>{const d=[...days].sort();return d[0]===d[d.length-1]?d[0]:`${d[0]} to ${d[d.length-1]}`}
@@ -162,6 +177,7 @@ export function reportHTML(r:Report,digest:string){
 ${live.length?`<table class="scope"><tr><th>Organizations</th><td>${html([...new Set(live.map(c=>c.item!.org_id))].sort().join(", "))}</td></tr><tr><th>Evidence dated</th><td>${html(span(live.map(c=>c.item!.on_date)))}</td></tr><tr><th>Kinds of record</th><td>${html([...new Set(live.map(c=>kinds[c.item!.kind]))].join(", "))}</td></tr></table>`:""}
 <p>Made ${html(utc(r.made_at))}. All ${r.items.length} items were checked against the database at ${html(utc(r.checked_at))}: ${(["unchanged","changed","unavailable"] as State[]).map(s=>`${r.items.filter(c=>c.state===s).length} ${s}`).join(", ")}.</p>
 ${live.some(c=>c.item?.refresh)?"<p><b>Earlier readings included.</b> Some source updates failed completeness checks. The amounts below include the last accepted values. See Source update on each affected item.</p>":""}
+${live.some(c=>refusedSupports(c.item!).length)?"<p><b>Earlier supporting records.</b> Some law links rest on an account list whose newest update was refused. The links may be out of date. The amounts come from the awards' own records. See Supporting record on each affected item.</p>":""}
 <p><b>${CAUTION}</b> No finding of wrongdoing is made or implied. Notes are the investigator's own words, not findings of FiscalIQ.</p>
 ${sums(live.map(c=>c.item!)).length?`<h2>Amounts in this case</h2><p>Sums of the saved items only, not totals for an organization. Different measures can describe the same money and must never be added.</p><table class="money"><tr><th>Measure</th><th>Items</th><th>Sum</th></tr>${sums(live.map(c=>c.item!)).map(t=>`<tr><td>${html(t.measure)}</td><td>${t.items}</td><td>${html(money(t.amount))}</td></tr>`).join("")}</table>`:""}
 ${part("Stated in source records","Each item is stated by its source. Organizations were matched to records by a reviewer.",sure)}
@@ -175,16 +191,19 @@ ${gone.length?`<h2>No longer available</h2><p>These references were saved earlie
 const cell=(v:string|null|undefined,number=false)=>{const s=v??"";return `"${(!number&&/^[\s]*[=+\-@\t\r]/.test(s)?"'"+s:s).replace(/"/g,'""')}"`}
 export function reportCSV(r:Report){
   const head=["dataset","status","basis","kind","organization","date","record","detail","amount","measure","award","federal_account","fund_code","bill","law","law_link","doubts",
-    "source_rows","gross_increases","gross_reductions","note","saved_at","checked_at","source_url","source_sha256","retrieved_at","source_pages","refused_update","refused_at","refusal_reason"]
+    "source_rows","gross_increases","gross_reductions","note","saved_at","checked_at","source_url","source_sha256","retrieved_at","source_pages","refused_update","refused_at","refusal_reason",
+    "supporting_records","refused_supporting_records","supporting_refused_at","supporting_refusal_reason"]
   const lines=r.items.map(c=>{
     const i=c.item
-    if(!i){const u=unavailable(c);return [cell(r.dataset),cell(c.state),cell(""),cell(u.kind),cell(u.org),cell(""),cell(u.id),...Array(13).fill(cell("")),cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),...Array(7).fill(cell(""))]}
+    if(!i){const u=unavailable(c);return [cell(r.dataset),cell(c.state),cell(""),cell(u.kind),cell(u.org),cell(""),cell(u.id),...Array(13).fill(cell("")),cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),...Array(11).fill(cell(""))]}
     const v=i.reversals,known=v?.reversals_known,gross=(x:string|null|undefined)=>i.kind!=="funding"?cell(""):known?cell(x,true):cell(UNKNOWN)
     return [cell(r.dataset),cell(c.state),cell(i.basis),cell(kinds[i.kind]),cell(i.org_id),cell(i.on_date),cell(i.title),cell(i.detail),cell(i.amount,true),cell(i.measure),cell(i.award_id),cell(i.federal_account),cell(i.fund_code),
       cell(i.bill_id),cell(i.law_id),cell(i.law_status),cell(i.doubts.map(doubt).join("; ")),gross(v?.source_rows==null?null:String(v.source_rows)),gross(v?.source_increases),gross(v?.source_reductions),
       cell(c.saved.note),cell(c.saved.added_at),cell(r.checked_at),cell(i.source.public_url),cell(i.source.payload_sha256),cell(i.source.retrieved_at),
       cell(i.pages.map(p=>`page ${p.page} rows ${p.positions.join(" ")} sha256 ${p.payload_sha256}`).join("; ")),
-      cell(i.refresh?.record_type??null),cell(i.refresh?.withheld_at??null),cell(i.refresh?.reason??null)]
+      cell(i.refresh?.record_type??null),cell(i.refresh?.withheld_at??null),cell(i.refresh?.reason??null),
+      cell((i.supports??[]).map(s=>`${s.role} ${s.native_id} ${s.source?`sha256 ${s.source.payload_sha256}`:"none accepted"}`).join("; ")),
+      ...[(s:Support)=>`${s.record_type} ${s.native_id}`,(s:Support)=>s.refresh!.withheld_at,(s:Support)=>s.refresh!.reason].map(f=>cell(refusedSupports(i).map(f).join("; ")))]
   })
   return "\ufeff"+[head.map(h=>cell(h)),...lines].map(l=>l.join(",")).join("\r\n")+"\r\n"
 }

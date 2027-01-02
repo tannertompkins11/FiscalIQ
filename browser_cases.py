@@ -155,6 +155,30 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as folder:
         offline.screenshot(path=f"{SHOTS}/report.png", full_page=True)
     offline.close()
 
+    # A refused account list marks the law link of the item that rests on it, and not its amount.
+    def unlisted(route):
+        body = route.fetch().json()
+        for entry in body["items"]:
+            for s in entry["item"]["supports"]:
+                if s["record_type"] == "fund_code_listing":
+                    s["refresh"] = dict(withheld_at="2100-01-01T00:00:00Z", reason="listing_total_differs", standing="earlier_snapshot")
+        route.fulfill(json=body)
+    page.route("**/api/items?*", unlisted)
+    page.get_by_role("button", name="Check again").click()
+    saved().locator(".link-only").first.wait_for()
+    assert saved().locator(".link-only").count() == 1 and "The law link may be out of date" in saved().locator(".link-only").inner_text()
+    assert page.get_by_text("Includes earlier readings.").count() == 0
+    saved().locator("tr", has=page.locator(".link-only")).locator("summary", has_text="All facts").press("Enter")
+    assert "Enactment of the law: 118-9901" in saved().inner_text()
+    shot(saved(), "supports")
+    body = fetch("Download report (HTML)").read_text(encoding="utf-8")
+    assert "Earlier supporting records" in body and "Earlier readings included" not in body
+    rows = list(csv.DictReader(io.StringIO(fetch("Download table (CSV)").read_text(encoding="utf-8-sig"))))
+    assert sorted(r["refused_supporting_records"] for r in rows) == ["", "", "", "fund_code_listing XA"]
+    page.unroute("**/api/items?*")
+    page.get_by_role("button", name="Check again").click()
+    saved().locator(".link-only").first.wait_for(state="detached")
+
     # The case survives a reload, and changed or vanished evidence is noticed.
     exported = fetch("Export case file")
     page.reload()

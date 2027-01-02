@@ -102,6 +102,36 @@ test("times are stated in UTC whatever offset the database uses",()=>{
   assert.equal(m.utc("2026-12-30T21:30:26Z"),"2026-12-30 21:30 UTC")
 })
 
+const listing=(refresh,source={source:"USAspending",public_url:"https://example.invalid/list",request:null,retrieved_at:at,payload_sha256:"b".repeat(64)})=>
+  ({role:"fund_code_accounts",record_type:"fund_code_listing",native_id:"XA",source,refresh})
+const no={withheld_at:"2025-02-02T00:00:00Z",reason:"listing_total_differs",standing:"earlier_snapshot"}
+test("a refused supporting record warns about the link and leaves the amount alone",()=>{
+  const fine=item(1,{law_id:"118-1",supports:[listing(null)]}),stale=item(1,{law_id:"118-1",supports:[listing(no)]}),other=item(2,{law_id:"119-1",supports:[listing(null)]})
+  const make=(...i)=>report(m.check(i.map(x=>saved(x.ref===fine.ref?fine:other)),reply(...i)))
+  const r=make(stale,other),page=m.reportHTML(r,"d"),[head,first,second]=m.reportCSV(r).trim().split("\r\n").map(l=>l.match(/"(?:[^"]|"")*"/g).map(v=>v.slice(1,-1)))
+  assert.deepEqual(r.items.map(c=>c.state),["unchanged","unchanged"])
+  assert.match(page,/Earlier supporting records/)
+  assert.doesNotMatch(page,/Earlier readings included/) // That warning is about amounts.
+  assert.equal(page.match(/failed a completeness check/g).length,1)
+  const at_=name=>[first,second].map(row=>row[head.indexOf(name)])
+  assert.deepEqual(at_("refused_supporting_records"),["fund_code_listing XA",""])
+  assert.deepEqual(at_("supporting_refusal_reason"),["listing_total_differs",""])
+  assert.deepEqual(at_("refused_update"),["",""])
+  assert.match(at_("supporting_records")[1],/b{64}/)
+  assert.deepEqual(JSON.parse(m.reportJSON(r,"d")).items.map(i=>i.evidence.supports[0].refresh?.reason??null),["listing_total_differs",null])
+  assert.match(m.compare([stale,other]).limits.join(),/supporting record from an earlier reading/)
+  // The digest follows the refusal and returns with the recovery.
+  assert.notEqual(m.essence(r),m.essence(make(fine,other)))
+  assert.equal(m.essence(make(fine,other)),m.essence(make(item(1,{law_id:"118-1"}),other)))
+})
+test("both refusals can stand side by side, and a list never accepted says so",()=>{
+  const both=item(1,{refresh:{record_type:"award_funding",withheld_at:at,reason:"award_control_unclear"},supports:[listing({...no,standing:"never_loaded"},null)]})
+  const page=m.reportHTML(report(m.check([saved(both)],reply(both))),"d")
+  assert.match(page,/Earlier readings included/)
+  assert.match(page,/Earlier supporting records/)
+  assert.match(page,/no reading was ever accepted/)
+  assert.match(page,/Never accepted/)
+})
 test("a refused refresh changes the report digest and warns even if facts have not changed",()=>{
   const original=item(1),stale=item(1,{refresh:{record_type:"award_window",withheld_at:at,reason:"search_count_differs"}})
   const make=i=>report(m.check([saved(original)],reply(i)))

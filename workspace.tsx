@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react"
 import {accept,choose,create,drop,edit,importFile,SaveButton,useCases,verify} from "./cases"
-import {CAUTION,bases,utc,refreshNote,compare,doubt,essence,fields,kinds,money,reportCSV,reportHTML,reportJSON,states,sums,writeFile,type Case,type Checked,type Item,type Report} from "./casefile"
+import {CAUTION,bases,utc,refreshNote,refusedSupports,roles,supportNote,compare,doubt,essence,fields,kinds,money,reportCSV,reportHTML,reportJSON,states,sums,writeFile,type Case,type Checked,type Item,type Report} from "./casefile"
 import {Pages} from "./chains"
 import {Link,useApi} from "./live"
 import {jump} from "./ui"
@@ -41,7 +41,7 @@ function Finder({orgs,org,onOrg}:{orgs:Orgs,org:string,onOrg:(id:string)=>void})
   </section>
 }
 
-const Basis=({i}:{i:Item})=><><b className={`match ${i.basis==="documented"?"stated":i.basis}`}>{bases[i.basis]}</b>{i.refresh&&<div className="not-refreshed">{refreshNote(i)}</div>}{i.doubts.map(d=><div key={d}><span>{doubt(d)}</span></div>)}</>
+const Basis=({i}:{i:Item})=><><b className={`match ${i.basis==="documented"?"stated":i.basis}`}>{bases[i.basis]}</b>{i.refresh&&<div className="not-refreshed">{refreshNote(i)}</div>}{refusedSupports(i).map(s=><div key={s.role+s.native_id} className="not-refreshed link-only">{supportNote(s)}</div>)}{i.doubts.map(d=><div key={d}><span>{doubt(d)}</span></div>)}</>
 
 function Comparison({items}:{items:Item[]}){
   const c=compare(items),blank=(v:string)=>v==="None stated"||v==="Does not apply",empty=c.rows.filter(r=>r.values.every(blank))
@@ -112,6 +112,7 @@ function CaseView({c,dataset}:{c:Case,dataset:Report["dataset"]}){
               {r.state==="changed"&&<details open><summary>What changed</summary>{r.changes.length?r.changes.map(x=><div key={x.label}>{x.label}: <s>{x.before}</s> is now <b>{x.now}</b></div>):<div>The earlier values were not kept.</div>}<button className="link" onClick={()=>accept(c.id,r)}>Keep the present values</button></details>}
               {i&&<details><summary>All facts and sources</summary><dl className="facts">{fields(i).map(([l,v])=><div className="fact" key={l}><dt>{l}</dt><dd>{v}</dd></div>)}</dl>
                 <p className="hash"><span title={i.source.payload_sha256}>{i.source.source} {i.source.native_id}, SHA-256 {i.source.payload_sha256.slice(0,10)}…, {i.source.retrieved_at.slice(0,10)} </span><Link url={i.source.public_url}/></p>
+                {(i.supports??[]).length>0&&<div className="supports"><h5>Other records this rests on</h5><ul>{i.supports!.map(s=><li key={s.role+s.native_id}>{roles[s.role]??s.role}: {s.native_id}{s.source?<>, <span title={s.source.payload_sha256}>{s.source.source}, {s.source.retrieved_at.slice(0,10)}</span> <Link url={s.source.public_url}/></>:", none accepted"}{s.refresh&&<b> Earlier reading</b>}</li>)}</ul></div>}
                 {i.kind==="funding"&&<Pages pages={i.pages} name={name}/>}</details>}
               <button className="link quiet-link" aria-label={`Remove ${name}`} onClick={()=>{X(picked.filter(p=>p!==ref));edit(c.id,k=>({items:k.items.filter(k=>k.ref!==ref)}))}}>Remove</button></td>
             <td>{i?<Basis i={i}/>:"Unknown"}</td><td className="sum">{i?i.amount===null?"None":money(i.amount):"Withheld"}<br/><span>{i?.measure}</span></td>
@@ -125,7 +126,7 @@ function CaseView({c,dataset}:{c:Case,dataset:Report["dataset"]}){
         {result?<><p aria-live="polite" className="check-line">Checked {utc(result.checked_at)}. {(["unchanged","changed","unavailable"] as const).map(s=>`${count(s)} ${s}`).join(", ")}.</p>
           {count("changed")+count("unavailable")>0&&<p className="problem">Read what changed before you rely on these items.</p>}</>:<p>{problem?"The last check failed.":"Checking…"}</p>}
         <button className="plain" onClick={()=>void again()}>Check again</button></section>}
-      {result&&c.items.length>0&&<section><h3>Amounts saved</h3>{all.some(r=>r.item?.refresh)&&<p className="not-refreshed">Includes earlier readings. Check the source warnings before using these amounts.</p>}<dl className="facts stacked">{sums(all.flatMap(r=>r.item??[])).map(t=><div key={t.measure}><dt>{t.measure}, {t.items} saved</dt><dd>{money(t.amount)}</dd></div>)}</dl>
+      {result&&c.items.length>0&&<section><h3>Amounts saved</h3>{all.some(r=>r.item?.refresh)&&<p className="not-refreshed">Includes earlier readings. Check the source warnings before using these amounts.</p>}{all.some(r=>r.item&&refusedSupports(r.item).length)&&<p className="not-refreshed link-only">Some law links rest on an earlier account list and may be out of date.</p>}<dl className="facts stacked">{sums(all.flatMap(r=>r.item??[])).map(t=><div key={t.measure}><dt>{t.measure}, {t.items} saved</dt><dd>{money(t.amount)}</dd></div>)}</dl>
         <p className="hint">Different measures can describe the same money, so never add them.</p></section>}
       {c.items.length>0&&<section><h3 id="report" tabIndex={-1}>Evidence report</h3><p className="hint">Every item is checked again before a report is made. {CAUTION}</p>
         <button className="cta" onClick={()=>void report("html")}>Download report (HTML)</button>

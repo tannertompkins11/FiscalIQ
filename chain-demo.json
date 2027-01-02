@@ -120,7 +120,8 @@
       "locator": "Simulated title 2, section 102",
       "text_url": "https://example.invalid/synthetic/law/118-9901",
       "awards": 1,
-      "obligation": "208500000.00"
+      "obligation": "208500000.00",
+      "listing_refused_at": null
     },
     {
       "period_end": "2024-02-29",
@@ -132,7 +133,8 @@
       "locator": "Simulated title 2, section 102",
       "text_url": "https://example.invalid/synthetic/law/118-9901",
       "awards": 1,
-      "obligation": "315000000.00"
+      "obligation": "315000000.00",
+      "listing_refused_at": null
     },
     {
       "period_end": "2024-06-30",
@@ -144,7 +146,8 @@
       "locator": "Simulated title 2, section 102",
       "text_url": "https://example.invalid/synthetic/law/118-9901",
       "awards": 1,
-      "obligation": "225000000.00"
+      "obligation": "225000000.00",
+      "listing_refused_at": null
     },
     {
       "period_end": "2025-02-28",
@@ -156,7 +159,8 @@
       "locator": "Simulated title 2, section 102",
       "text_url": "https://example.invalid/synthetic/law/118-9901",
       "awards": 1,
-      "obligation": "338100000.00"
+      "obligation": "338100000.00",
+      "listing_refused_at": null
     },
     {
       "period_end": "2025-06-30",
@@ -168,7 +172,8 @@
       "locator": "Simulated title 2, section 102",
       "text_url": "https://example.invalid/synthetic/law/118-9901",
       "awards": 1,
-      "obligation": "241500000.00"
+      "obligation": "241500000.00",
+      "listing_refused_at": null
     }
   ],
   "appropriations": [

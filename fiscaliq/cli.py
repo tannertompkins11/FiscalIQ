@@ -13,6 +13,8 @@ from .transport import HttpTransport
 
 
 LAW_DECISIONS = {"approve-law": "approved", "reject-law": "rejected", "withdraw-law": "withdrawn"}
+# Captures that choose their own records when none are named, and what they then ask for.
+RETRYABLE = {"capture-recipients": "recipient_profile", "capture-families": "recipient_family", "capture-funding": "award_funding"}
 APPROPRIATION_DECISIONS = {"approve-appropriation": "approved", "reject-appropriation": "rejected", "withdraw-appropriation": "withdrawn"}
 
 
@@ -61,6 +63,12 @@ def _resumable(args, name, run):
     return 0
 
 
+def _left_out(conn, command):
+    """Say what the default list leaves out, so that a refusal is neither repeated without end nor forgotten."""
+    if left := entities.unsupported(conn, RETRYABLE[command]):
+        print(f"Left out {len(left)} refused before: {', '.join(left[:5])}{' and others' if len(left) > 5 else ''}. Name them or use --retry-refused to ask again.")
+
+
 def _confirm(identifier):
     """An approval is a person's decision, so it needs a person at a terminal."""
     if not sys.stdin.isatty():
@@ -92,6 +100,8 @@ def main(argv=None):
     p.add_argument("--year", type=int, action="append", choices=list(recipients.YEARS), help="repeat for several; all years by default")
     p = sub.add_parser("capture-funding", help="federal accounts behind given awards, or behind approved awards without any")
     p.add_argument("directory"), p.add_argument("awards", nargs="*")
+    for name in RETRYABLE:
+        sub.choices[name].add_argument("--retry-refused", action="store_true", help="also ask again for records the source could not support before")
     for name in ("capture-awards", "capture-funding"):
         p = sub.choices[name]
         p.add_argument("--resumable", action="store_true", help="save each page and go on in later runs, for awards beyond 1,000 rows")
@@ -200,10 +210,12 @@ def main(argv=None):
     elif args.command in ("capture-recipients", "capture-families"):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         with db.connect(read_only=True) as conn:
+            if not args.ueis and not args.retry_refused:
+                _left_out(conn, args.command)
             if args.command == "capture-recipients":
-                wanted = args.ueis or recipients.unnamed(conn)
+                wanted = args.ueis or recipients.unnamed(conn, retry=args.retry_refused)
             else:
-                wanted, refused = recipients.searchable(conn, args.ueis, args.year or recipients.YEARS)
+                wanted, refused = recipients.searchable(conn, args.ueis, args.year or recipients.YEARS, args.retry_refused)
                 if refused:
                     raise SystemExit(f"Neither approved nor a stated parent of an approved recipient: {', '.join(refused)}")
         if not wanted:
@@ -219,8 +231,11 @@ def main(argv=None):
             return _resumable(args, name, lambda capture: spending.capture_funding(awards, HttpTransport(timeout=90), capture))
         if not awards:
             with db.connect(read_only=True) as conn:
+                if not args.retry_refused:
+                    _left_out(conn, args.command)
                 awards = [r["award_id"] for r in conn.execute("""SELECT DISTINCT award_id FROM contract_action c WHERE NOT EXISTS (
-                    SELECT 1 FROM award_funding f WHERE f.award_id=c.award_id) ORDER BY 1 LIMIT 50""")]
+                    SELECT 1 FROM award_funding f WHERE f.award_id=c.award_id) AND (%s OR NOT EXISTS (SELECT 1 FROM refresh_standing r
+                      WHERE r.record_type='award_funding' AND r.native_id=c.award_id AND r.standing='never_loaded')) ORDER BY 1 LIMIT 50""", (args.retry_refused,))]
         if not awards:
             raise SystemExit("No approved awards are waiting")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -277,7 +292,7 @@ def main(argv=None):
                 accounts += reconcile.approval_differences(conn) + reconcile.citation_differences(conn)
                 accounts += reconcile.quarter_differences(conn) + reconcile.related_differences(conn)
                 accounts += reconcile.standing_differences(conn) + reconcile.source_page_differences(conn)
-                accounts += reconcile.control_differences(conn) + reconcile.refresh_differences(conn)
+                accounts += reconcile.control_differences(conn) + reconcile.refresh_differences(conn) + reconcile.support_differences(conn)
                 accounts += reconcile.family_differences(conn) + reconcile.recipient_year_differences(conn)
                 if diff.empty and not accounts:
                     print("Reconciled")

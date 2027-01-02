@@ -1,7 +1,7 @@
 import demo from "./chain-demo.json"
 import {useState} from "react"
 import {held} from "./casefile"
-import {Link,short,usd,useApi} from "./live"
+import {Link,Stale,short,usd,useApi} from "./live"
 import {SaveButton,money} from "./cases"
 import {Part} from "./ui"
 
@@ -23,7 +23,7 @@ type Lines = {quarter_start:string,version:string,show:string,offset:number,limi
 type Origin = {path:string}|{stored:Record<string,Record<string,Lines>>}
 type Chain = {law:Omit<Law,"tagged_obligation"|"tagged_awards"|"appropriated_accounts">&{public_url:string,doubtful_left_out:number},timeline:{quarter_start:string,filings:number,obligation:string|null,held_lines:number}[],
   citations:{filing_id:string,quarter_end:string,citation:string,congress_stated:boolean,standing:"stated"|"assumed"|"doubtful",timing:string,doubts:string[]|null,public_url:string}[],
-  funding:{period_end:string,fiscal_year:number,fiscal_period:number,federal_account:string,account_title:string,fund_code:string,locator:string,text_url:string,awards:number,obligation:string}[],
+  funding:{period_end:string,fiscal_year:number,fiscal_period:number,federal_account:string,account_title:string,fund_code:string,locator:string,text_url:string,awards:number,obligation:string,listing_refused_at:string|null}[],
   appropriations:{federal_account:string,account_title:string,treasury_account:string,heading:string,statute_page:string,amount:string,
     award_years:number[],text_url:string,crosswalk_url:string,crosswalk_locator:string}[]}
 
@@ -175,7 +175,7 @@ function Records({d,origin,org}:{d:Chain,origin:Origin,org?:string}){
     <h3>2. Enactment</h3><p>The legislative record lists bill {d.law.bill_id} becoming Public Law {d.law.law_id} on {d.law.enacted_on}. <Link url={d.law.public_url}/></p>
     <h3>3. Award money tagged to the law</h3>
     {d.funding.length?<div className="scroll"><table><thead><tr><th>Period ending</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th className="num">Obligations reported</th><th>Law text reviewed</th></tr></thead><tbody>
-      {d.funding.map((f,i)=><tr key={i}><td className="date">{f.period_end}<br/><span>FY {f.fiscal_year}, period {f.fiscal_period}</span></td><td>{f.account_title}<br/><span>{f.federal_account}</span></td><td>{f.fund_code}</td><td>{f.awards}</td><td className="sum">{exactUSD(f.obligation)}</td><td>{f.locator}<br/><Link url={f.text_url}/></td></tr>)}</tbody></table></div>
+      {d.funding.map((f,i)=><tr key={i}><td className="date">{f.period_end}<br/><span>FY {f.fiscal_year}, period {f.fiscal_period}</span></td><td>{f.account_title}<br/><span>{f.federal_account}</span></td><td>{f.fund_code}<Stale at={f.listing_refused_at}/></td><td>{f.awards}</td><td className="sum">{exactUSD(f.obligation)}</td><td>{f.locator}<br/><Link url={f.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed fund code ties this organization&#8217;s awards to this law.</p>}
     {d.appropriations.length>0&&<><h3>Also: appropriations to accounts behind the awards</h3><p>These amounts went to the whole account. None is attributed to an award.</p>
       <div className="scroll"><table><thead><tr><th>Enacted paragraph</th><th>Treasury account</th><th>Award funding years</th><th className="num">Amount enacted</th><th>Evidence</th></tr></thead><tbody>

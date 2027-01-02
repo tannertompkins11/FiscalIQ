@@ -19,7 +19,7 @@ type Coverage = {year:number,contract_days:number|null,contract_days_covered:num
 type Account = {federal_account:string,account_title:string,agency:string|null,program_activity_code:string,program_activity_name:string|null,
   awards:number,obligation:string,account_share:string|null}
 type Funding = {fiscal_year:number,accounts:Account[],coverage:{awards:number,traced:number,award_obligation:string|null,account_obligation:string|null,not_refreshed:number,held:{reason:string,awards:number}[]}}
-type LawRow = {law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
+type LawRow = {listing_refused_at:string|null,law_id:string,law_title:string,enacted_on:string,designation:string,fund_code:string,federal_account:string,account_title:string,
   awards:number,obligation:string,text_url:string,locator:string}
 type Laws = {fiscal_year:number,laws:LawRow[],status:{status:string,awards:number,obligation:string}[]}
 type Appropriation = {law_id:string,provision_key:string,law_title:string,enacted_on:string,heading:string,division:string|null,title:string|null,statute_page:string,
@@ -97,11 +97,14 @@ function Accounts({data,year}:{data:Funding,year:number}){
     {c.held.length>0&&<div className="held-awards"><p>Not counted here:</p><ul>{c.held.map(h=><li key={h.reason}>{h.awards} {h.awards===1?"award":"awards"}: {untraced[h.reason]??h.reason}.</li>)}</ul></div>}</>
 }
 
+/** Marks a law link whose account list could not be refreshed. */
+export const Stale=({at}:{at:string|null|undefined})=>at?<><br/><span className="not-refreshed link-only">Link from an earlier account list. The one of {at.slice(0,10)} was refused, so this link may be out of date.</span></>:null
+
 function LawTable({data,year}:{data:Laws,year:number}){
   return <><p>A reviewed fund code links reported award obligations to one enacted law. The amount is what the agency reported for the award, not the amount appropriated by a particular section. It does not show why an award was made.</p>
     {data.laws.length?<div className="scroll"><table><thead><tr><th>Law</th><th>Federal account</th><th>Fund code</th><th>Awards</th><th className="num">Obligations reported in FY {year}</th><th>Law text</th></tr></thead>
       <tbody>{data.laws.map(l=><tr key={l.law_id+l.fund_code+l.federal_account}><td>{l.law_title}<br/><span>P.L. {l.law_id}, enacted {l.enacted_on}</span></td>
-        <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code}, {l.designation}</td><td>{l.awards}</td><td className="sum">{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
+        <td>{l.account_title}<br/><span>{l.federal_account}</span></td><td>{l.fund_code}, {l.designation}<Stale at={l.listing_refused_at}/></td><td>{l.awards}</td><td className="sum">{usd(l.obligation)}</td><td>{l.locator}<br/><Link url={l.text_url}/></td></tr>)}</tbody></table></div>
       :<p>No reviewed link to a law for this fiscal year.</p>}
     {data.status.length>0&&<><h3>All account funding by whether a law can be named</h3>{[...data.status].sort((a,b)=>+(b.status==="linked")-+(a.status==="linked")).map(s=>
       <div className="pair" key={s.status}><span>{held[s.status]??s.status}</span><b>{s.obligation===null?"Withheld":usd(s.obligation)}</b></div>)}</>}</>
